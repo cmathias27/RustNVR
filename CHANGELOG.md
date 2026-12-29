@@ -10,6 +10,10 @@ précautions) sont sur la page de chaque
 ### Améliorations
 - **Accueil** : toucher l'image d'une caméra ouvre le lecteur en direct, et
   non plus sur le dernier enregistrement.
+- **Accueil sur téléphone** : les petites caméras sont en direct (sous-flux
+  H.264, transmis tel quel) au lieu d'une photo toutes les 15 s, qui faisait
+  décoder le flux principal par un FFmpeg à chaque fois. Les caméras H.265
+  ou sans sous-flux gardent la photo, prise sur le flux le plus léger.
 - **Lecture** : bouton « Direct ». Reculer de 10 s, toucher la timeline ou un
   événement passe aux enregistrements.
 
