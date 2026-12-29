@@ -5,7 +5,7 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
-## Non publiée
+## 2026.12.201 (fork, 2026-12-29)
 
 ### Améliorations
 - **Accueil** : toucher l'image d'une caméra ouvre directement ses
