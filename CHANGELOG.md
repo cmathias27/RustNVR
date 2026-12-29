@@ -5,6 +5,15 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Améliorations
+- **Accueil** : toucher l'image d'une caméra ouvre directement ses
+  enregistrements ; toucher son nom ouvre toujours sa page.
+- **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
+  tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
+  donne le nombre de cœurs (`cores`).
+
 ## 2026.12.02 (2026-12-15)
 
 ### Nouveautés
