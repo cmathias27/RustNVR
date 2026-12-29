@@ -10,7 +10,7 @@ name: Checks and Docker image
 
 on:
   push:
-    branches: [main]
+    branches: [main, perso]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -63,7 +63,8 @@ jobs:
   image:
     name: Image ${{ matrix.variant }}
     needs: check
-    if: github.event_name != 'pull_request'
+    # Never on this fork: it only needs the checks, not a Docker image.
+    if: github.event_name != 'pull_request' && github.repository == 'Guiyomee/RustNVR'
     strategy:
       fail-fast: false
       matrix:
