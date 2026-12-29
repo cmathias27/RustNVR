@@ -37,9 +37,9 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
   const demo = useIsDemo()
   const live = useCapability('live_video')
   const [ref, visible] = useInView<HTMLDivElement>()
-  // The picture opens the recordings, the name the page of the camera.
+  // The picture opens the player on the live view, the name the page of the camera.
   const href = `/cameras/${encodeURIComponent(camera.id)}`
-  const playback = `/playback?camera=${encodeURIComponent(camera.id)}`
+  const playback = `/playback?camera=${encodeURIComponent(camera.id)}&live=1`
   const reason = fullscreenReason(demo, live, camera)
 
   const motion = camera.motion.active
@@ -52,7 +52,7 @@ export const CameraCard = memo(function CameraCard({ camera, handle }: { camera:
       <div
         role="link"
         tabIndex={0}
-        aria-label={t('cameraCard.openRecordingsOfName', { name: camera.name })}
+        aria-label={t('cameraCard.openLiveViewOfName', { name: camera.name })}
         onClick={() => navigate(playback)}
         onKeyDown={(e) => e.key === 'Enter' && navigate(playback)}
         className="absolute inset-0 cursor-pointer"

@@ -5,6 +5,14 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.202 (fork, 2026-12-29)
+
+### Améliorations
+- **Accueil** : toucher l'image d'une caméra ouvre le lecteur en direct, et
+  non plus sur le dernier enregistrement.
+- **Lecture** : bouton « Direct ». Reculer de 10 s, toucher la timeline ou un
+  événement passe aux enregistrements.
+
 ## 2026.12.201 (fork, 2026-12-29)
 
 ### Améliorations
