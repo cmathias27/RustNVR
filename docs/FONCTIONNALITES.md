@@ -59,8 +59,9 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   sonnette Reolink le 16/12 ; ⚠ le bouton avec le micro du navigateur et
   l'EZVIZ pas encore essayés). Les Reolink sans backchannel ONVIF passent par
   le protocole de Reolink, port 9000 (un carillon envoyé par un programme
-  d'essai est sorti d'une E1 Pro le 30/12 ; ⚠ pas encore essayé depuis
-  RustNVR).
+  d'essai est sorti d'une E1 Pro le 30/12, puis RustNVR
+  2026.12.302 y a fonctionné). Une Reolink qui dit ne pas savoir parler
+  (RLC-410) n'a pas ce cadre.
 - Messages enregistrés (après la 2026.12.02) : Paramètres → Sons (carillon,
   bip, alarme fournis ; fichiers MP3, WAV… ou enregistrement au micro,
   60 s au plus), menu « Message » du cadre « Haut-parleur », sélecteur « Message » et

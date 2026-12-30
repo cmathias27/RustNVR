@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.303 (fork, 2026-12-30)
+
+### Corrections
+- **Reolink sans haut-parleur** (RLC-410) : le cadre « Haut-parleur » ne s'y affiche plus ; la caméra annonçait un format de son sans savoir parler.
+
 ## 2026.12.302 (fork, 2026-12-30)
 
 ### Nouveautés

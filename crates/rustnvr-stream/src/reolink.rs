@@ -38,6 +38,8 @@ const LOGIN: u32 = 1;
 const LOGOUT: u32 = 2;
 const TALK_ABILITY: u32 = 10;
 const TALK_RESET: u32 = 11;
+/// What the camera is able to do, in general.
+const SUPPORT: u32 = 199;
 const TALK_CONFIG: u32 = 201;
 const TALK_SOUND: u32 = 202;
 
@@ -573,6 +575,16 @@ impl Conn {
 
     /// What the loudspeaker takes.
     async fn ability(&mut self) -> Result<Ability, BackchannelError> {
+        // A camera without a loudspeaker (an RLC-410) may describe the sound
+        // it would take all the same.
+        let number = self.next_number();
+        let request = message(SUPPORT, number, 0, CLASS_REQUEST, &[], &[]);
+        let support = self
+            .exchange("its abilities", &request, SUPPORT, number)
+            .await?;
+        if support.status == OK && cannot_talk(&support.xml) {
+            return Err(BackchannelError::NotOffered);
+        }
         let answer = self.request(TALK_ABILITY, None).await?;
         if answer.status != OK {
             return Err(refused("talking", answer.status));
@@ -653,6 +665,13 @@ impl Conn {
         })
         .await;
     }
+}
+
+/// Whether the abilities of a camera say it cannot talk. One that says
+/// nothing of it is given the benefit of the doubt.
+fn cannot_talk(support: &str) -> bool {
+    let says = |name| value(support, name).and_then(|v| v.parse::<u32>().ok());
+    says("audioTalk") == Some(0) && says("ipcAudioTalk").unwrap_or(0) == 0
 }
 
 /// Whether an RTSP path is another channel than the first (`Preview_02_main`):
@@ -883,6 +902,20 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_saying_it_cannot_talk_is_believed() {
+        let support =
+            |fields| format!("<body>\n<Support version=\"1.1\">\n{fields}</Support>\n</body>");
+        assert!(cannot_talk(&support(
+            "<audioNum>1</audioNum>\n<audioTalk>0</audioTalk>\n"
+        )));
+        assert!(!cannot_talk(&support("<audioTalk>1</audioTalk>\n")));
+        assert!(!cannot_talk(&support(
+            "<audioTalk>0</audioTalk>\n<ipcAudioTalk>1</ipcAudioTalk>\n"
+        )));
+        assert!(!cannot_talk(&support("<audioNum>1</audioNum>\n")));
+    }
+
+    #[test]
     fn only_the_first_channel_is_tried() {
         assert!(!other_channel("/h264Preview_01_main"));
         assert!(!other_channel("/Preview_01_sub"));
@@ -910,7 +943,16 @@ mod tests {
 
     /// A camera asking for `level` of protection, whose loudspeaker is busy
     /// until a reset when `busy`.
-    async fn camera(level: u8, mut busy: bool) -> (u16, tokio::task::JoinHandle<Got>) {
+    async fn camera(level: u8, busy: bool) -> (u16, tokio::task::JoinHandle<Got>) {
+        camera_saying(level, busy, 1).await
+    }
+
+    /// The same, giving `talk` as its ability to talk.
+    async fn camera_saying(
+        level: u8,
+        mut busy: bool,
+        talk: u8,
+    ) -> (u16, tokio::task::JoinHandle<Got>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let task = tokio::spawn(async move {
@@ -954,6 +996,11 @@ mod tests {
                             && value(&xml, "password")
                                 == Some(hash(&format!("{PASSWORD}{NONCE}")).as_str());
                         (if known { OK } else { 401 }, CLASS_ANSWER, Vec::new())
+                    }
+                    SUPPORT => {
+                        assert!(extension.is_empty());
+                        let xml = format!("<body>\n<audioTalk>{talk}</audioTalk>\n</body>\n");
+                        (OK, CLASS_ANSWER, seal.close(xml.as_bytes()))
                     }
                     TALK_ABILITY => (OK, CLASS_ANSWER, seal.close(ABILITY.as_bytes())),
                     TALK_CONFIG => {
@@ -1004,9 +1051,9 @@ mod tests {
             talk.close().await;
             let got = camera.await.unwrap();
             let opening: &[u32] = if busy {
-                &[1, 1, 10, 201, 11, 201]
+                &[1, 1, 199, 10, 201, 11, 201]
             } else {
-                &[1, 1, 10, 201]
+                &[1, 1, 199, 10, 201]
             };
             assert_eq!(got.ids, [opening, &[202, 202, 11, 2]].concat(), "{level}");
             for packet in &got.sound {
@@ -1022,7 +1069,19 @@ mod tests {
         let (port, camera) = camera(2, false).await;
         let found = available_on(&target(PASSWORD), port, Duration::from_secs(5)).await;
         assert!(matches!(found, Ok(true)));
-        assert_eq!(camera.await.unwrap().ids, [1, 1, 10, 2]);
+        assert_eq!(camera.await.unwrap().ids, [1, 1, 199, 10, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_camera_without_a_loudspeaker_offers_none() {
+        let (port, camera) = camera_saying(2, false, 0).await;
+        let found = available_on(&target(PASSWORD), port, Duration::from_secs(5)).await;
+        assert!(matches!(found, Err(BackchannelError::NotOffered)));
+        assert_eq!(camera.await.unwrap().ids, [1, 1, 199, 2]);
+
+        let (port, _camera) = camera_saying(2, false, 0).await;
+        let opened = ReolinkTalk::open_on(&target(PASSWORD), port, Duration::from_secs(5)).await;
+        assert!(matches!(opened, Err(BackchannelError::NotOffered)));
     }
 
     #[tokio::test]
