@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.302 (fork, 2026-12-30)
+
+### Nouveautés
+- **Haut-parleur des caméras Reolink sans ONVIF** (E1 Pro) : « Parler », « Message » et « Dire » passent par le protocole de Reolink (port 9000 de la caméra) quand elle n'annonce pas son haut-parleur en RTSP.
+
 ## 2026.12.301 (fork, 2026-12-30)
 
 ### Améliorations
