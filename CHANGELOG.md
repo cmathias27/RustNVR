@@ -5,6 +5,14 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.304 (fork, 2026-12-30)
+
+### Nouveautés
+- **Mode « Bureau »** (Paramètres → Général → Disposition) : les pages s'ouvrent dans des fenêtres à déplacer, redimensionner, réduire, agrandir ou coller aux bords de l'écran, avec des icônes et une barre des tâches (CPU, RAM et débit reçu des caméras). Les fenêtres reviennent à leur place à la visite suivante. L'interface habituelle reste celle par défaut, et celle des téléphones.
+
+### Changements
+- **Affichage dans un cadre** : la page de l'interface peut être affichée dans un cadre par RustNVR lui-même (fenêtres du bureau), jamais par un autre site. Un proxy qui ajoute `X-Frame-Options: DENY` empêche le mode « Bureau ».
+
 ## 2026.12.303 (fork, 2026-12-30)
 
 ### Nouveautés

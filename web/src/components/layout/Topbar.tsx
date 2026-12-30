@@ -25,18 +25,18 @@ function Metric({ label, value, title, warn = false }: { label: string; value: R
   )
 }
 
-const PILL: Record<Tone, string> = {
+export const PILL: Record<Tone, string> = {
   ok: 'bg-ok/12 text-ok',
   warn: 'bg-warn/12 text-warn',
   err: 'bg-err/12 text-err',
   info: 'bg-info/12 text-info',
   neutral: 'bg-card text-muted',
 }
-const PILL_DOT: Record<Tone, string> = { ok: 'bg-ok', warn: 'bg-warn', err: 'bg-err', info: 'bg-info', neutral: 'bg-muted' }
+export const PILL_DOT: Record<Tone, string> = { ok: 'bg-ok', warn: 'bg-warn', err: 'bg-err', info: 'bg-info', neutral: 'bg-muted' }
 
 
 
-function Notifications() {
+export function Notifications() {
   const { source } = useData()
   const notifications = useLive((s) => s.notifications)
   const unread = useLive((s) => s.unread)
@@ -87,7 +87,7 @@ function Notifications() {
   )
 }
 
-function Profile() {
+export function Profile() {
   const system = useLive((s) => s.system)
   const { user, status, signOut, startSetup } = useAuth()
   const auth = system?.auth_enabled ?? null

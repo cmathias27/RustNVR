@@ -189,6 +189,26 @@ cochée d'office pour une caméra H.265 si le navigateur ne la décode pas.
 `POST /cameras/{id}/export` prépare le fichier ; le téléchargement démarre
 ensuite par un lien `download` (le lien reste affiché 15 minutes).
 
+## Mode « Bureau »
+
+Paramètres → Général → Disposition (`rustnvr.desktop`, gardé par le
+navigateur, écrans d'au moins 1024 px) : les pages s'ouvrent dans des
+fenêtres. Code dans `components/desktop/` et `lib/desktop.ts`.
+
+- Chaque fenêtre est un `<iframe>` de l'interface elle-même : la page garde
+  son adresse, sa mise en page suit la largeur de la fenêtre et ses
+  changements non enregistrés sont les siens. Les pages ne changent donc pas.
+- Bureau et fenêtres se parlent par `postMessage` (même origine et cadre
+  attendu vérifiés). Un lien vers une autre page ouvre sa fenêtre
+  (`setOpener` du routeur) ; une fenêtre par page, et une par caméra.
+- Fluidité : un cadre est préparé d'avance avec le code des pages ; déplacer
+  ou redimensionner modifie l'élément directement, sans rendu React. Un cadre
+  n'est jamais déplacé dans le DOM (il se rechargerait).
+- Une fenêtre réduite, ou derrière une fenêtre agrandie, coupe son son tout
+  de suite et sa vidéo après 5 s.
+- Le serveur sert la page en `X-Frame-Options: SAMEORIGIN` ; un proxy qui
+  impose `DENY` empêche ce mode (la fenêtre le dit).
+
 ## Événements et IA optionnelle
 
 `EventCard` / `EventRow` affichent les objets reconnus (`event.objects`,

@@ -152,7 +152,10 @@ inconnue sous `/api/v1` renvoie toujours un 404 JSON (jamais l'interface).
 `401` sans corps JSON, avec `WWW-Authenticate: Basic realm="RustNVR"`.
 
 **En-têtes de sécurité** sur toutes les réponses : `X-Content-Type-Options:
-nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. Seule
+la page de l'interface (`index.html`, toutes ses adresses) a `X-Frame-Options:
+SAMEORIGIN` et `frame-ancestors 'self'` : le mode « Bureau » l'affiche dans ses
+propres fenêtres, un autre site ne le peut pas.
 
 **Ingress Home Assistant.** Une requête avec `X-Ingress-Path:
 /api/hassio_ingress/<jeton>` (chemin simple : `/segment/…`, caractères

@@ -722,8 +722,10 @@ macro_rules! content_security_policy {
     };
 }
 const CONTENT_SECURITY_POLICY: &str = content_security_policy!("'none'");
-/// The same under Home Assistant ingress, shown in a frame of its own origin.
-pub(crate) const CONTENT_SECURITY_POLICY_INGRESS: &str = content_security_policy!("'self'");
+/// The same for what may be shown in a frame of its own origin: the interface
+/// page (windows of the desktop mode), and everything under Home Assistant
+/// ingress.
+pub(crate) const CONTENT_SECURITY_POLICY_SAME_ORIGIN: &str = content_security_policy!("'self'");
 
 /// Builds the application: `/api/v1/*`, then the static interface with a
 /// fallback to `index.html` for client-side routes. Everything requires

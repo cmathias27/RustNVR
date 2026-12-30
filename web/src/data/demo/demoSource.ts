@@ -4,7 +4,7 @@
 
 import { LiveStore } from '../../state/liveStore'
 import type { Capabilities, NvrEvent, Recording, Storage, SystemInfo } from '../../types/api'
-import type { DataSource, EventQuery } from '../source'
+import { totalKbps, type DataSource, type EventQuery } from '../source'
 import { DEMO_CAMERAS, demoCamera, demoSpec } from './fixtures'
 
 const SEGMENT_MS = 60_000
@@ -221,6 +221,7 @@ export function createDemoSource(): DataSource {
       return () => window.clearInterval(timer)
     },
     capabilities: () => Promise.resolve(DEMO_CAPABILITIES),
+    receivedKbps: () => Promise.resolve(totalKbps(store.getState().cameras)),
     recordings: (camera, from, to) => Promise.resolve(demoRecordings(camera, from, to)),
     storage: () => Promise.resolve(demoStorage()),
     events: (q) => Promise.resolve(demoEvents(q)),
