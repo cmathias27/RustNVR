@@ -7,6 +7,9 @@ précautions) sont sur la page de chaque
 
 ## 2026.12.303 (fork, 2026-12-30)
 
+### Nouveautés
+- **« Parler » sur l'image du direct** : quand une seule caméra est affichée en grand (depuis l'accueil, sur sa page, seule sur le mur, en plein écran), un bouton micro en bas à gauche ouvre et ferme le micro. Seulement si la caméra a un haut-parleur et que le compte peut parler.
+
 ### Corrections
 - **Reolink sans haut-parleur** (RLC-410) : le cadre « Haut-parleur » ne s'y affiche plus ; la caméra annonçait un format de son sans savoir parler.
 
