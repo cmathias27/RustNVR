@@ -6,7 +6,7 @@ import { RecordingBadge } from '../components/cameras/RecordingBadge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Badge, Card, PageHeader } from '../components/ui/Card'
 import { ConfirmDialog, Modal } from '../components/ui/Modal'
-import { EmptyState, ErrorState, LoadingState } from '../components/ui/States'
+import { EmptyState, ErrorState, LoadingState, reloadPage } from '../components/ui/States'
 import { CameraStatusBadge } from '../components/ui/StatusIndicator'
 import { Switch } from '../components/ui/Switch'
 import { useReadOnly } from '../auth/AuthGate'
@@ -327,10 +327,18 @@ export function CamerasPage() {
         }
       />
       {!loaded ? (
-        error ? <ErrorState error={error} /> : <LoadingState />
+        error ? <ErrorState error={error} onRetry={reloadPage} /> : <LoadingState />
       ) : cameras.length === 0 ? (
         <Card>
-          <EmptyState title={t('cameras.noCameraConfigured')} icon={<Video className="size-7" />}>
+          <EmptyState
+            title={t('cameras.noCameraConfigured')}
+            icon={<Video className="size-7" />}
+            action={
+              <Button variant="primary" icon={<Plus className="size-4" />} disabledReason={readOnly} onClick={() => setDialog({ kind: 'form', camera: null })}>
+                {t('cameras.addACamera')}
+              </Button>
+            }
+          >
             {t('cameras.useAddACameraTo')}
           </EmptyState>
         </Card>

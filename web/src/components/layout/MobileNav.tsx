@@ -13,7 +13,9 @@ const MAIN = [
 /** The phone bar lights Live only on its own page (the menu's entry also covers Playback). */
 const lit = (to: string, path: string) => (to === '/' ? path === '/' : isActive(to, path))
 
-const ENTRY = 'flex flex-col items-center gap-1 py-1.5 text-[11px] font-medium'
+const ENTRY = 'relative flex min-w-0 flex-col items-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors active:bg-line/50'
+/** The bar over the lit entry: not only a color. */
+const MARK = <span className="absolute -top-1.5 h-0.5 w-8 rounded-full bg-accent" aria-hidden />
 
 /** Navigation bar at the bottom of the screen, on phones and small tablets (below `lg`). */
 export function MobileNav({ onMore }: { onMore: () => void }) {
@@ -26,12 +28,14 @@ export function MobileNav({ onMore }: { onMore: () => void }) {
         const active = lit(to, path)
         return (
           <Link key={to} to={to} aria-current={active ? 'page' : undefined} className={`${ENTRY} ${active ? 'text-accent' : 'text-muted'}`}>
+            {active && MARK}
             <Icon className="size-[22px]" strokeWidth={1.8} aria-hidden />
             {label}
           </Link>
         )
       })}
       <button type="button" onClick={onMore} className={`${ENTRY} ${elsewhere ? 'text-accent' : 'text-muted'}`}>
+        {elsewhere && MARK}
         <Ellipsis className="size-[22px]" strokeWidth={1.8} aria-hidden />
         {t('mobileNav.more')}
       </button>

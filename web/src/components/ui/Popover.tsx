@@ -30,7 +30,7 @@ export function Popover({ trigger, children, align = 'right', onOpen }: { trigge
     <div ref={ref} className="relative">
       {trigger(open, toggle)}
       {open && (
-        <div role="dialog" className={`card absolute top-full z-40 mt-2 w-80 max-w-[calc(100vw-1.5rem)] shadow-xl shadow-black/40 ${align === 'right' ? 'right-0' : 'left-0'}`}>
+        <div role="dialog" className={`card absolute top-full z-40 mt-2 w-80 max-w-[calc(100vw-1.5rem)] shadow-[var(--shadow-pop)] [animation:toast-in_120ms_ease-out] ${align === 'right' ? 'right-0' : 'left-0'}`}>
           {children}
         </div>
       )}

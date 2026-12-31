@@ -16,6 +16,7 @@ import { formatBytes } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { RcloneQuestion, RcloneStep, RcloneView } from '../../types/api'
 import { Button } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Modal'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`valid_rclone_remote`). */
@@ -278,8 +279,9 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
       const r = await testRcloneRemote(name)
       return r.free_bytes !== null ? t('rclone.testFree', { size: formatBytes(r.free_bytes) }) : t('rclone.testOk')
     })
+  // The service whose deletion waits for a yes.
+  const [forget, setForget] = useState<string | null>(null)
   const remove = (name: string) => {
-    if (!window.confirm(t('rclone.deleteConfirm', { name }))) return
     void act(name, async () => {
       await deleteRcloneRemote(name)
       onChanged()
@@ -316,7 +318,7 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
                       <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={wait} onClick={() => void test(r.name)}>
                         {t('rclone.test')}
                       </Button>
-                      <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait} onClick={() => remove(r.name)}>
+                      <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait} onClick={() => setForget(r.name)}>
                         {t('rclone.delete')}
                       </Button>
                     </div>
@@ -345,6 +347,18 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
           )}
         </>
       )}
+      <ConfirmDialog
+        open={forget !== null}
+        danger
+        title={t('rclone.deleteTitle')}
+        message={forget ? t('rclone.deleteConfirm', { name: forget }) : ''}
+        confirmLabel={t('common.delete')}
+        onConfirm={() => {
+          if (forget) remove(forget)
+          setForget(null)
+        }}
+        onCancel={() => setForget(null)}
+      />
     </div>
   )
 }

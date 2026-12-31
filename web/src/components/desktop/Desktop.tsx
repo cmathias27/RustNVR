@@ -17,7 +17,8 @@ import type { NvrEvent } from '../../types/api'
 import { EventRow } from '../events/EventCard'
 import { Banners } from '../layout/AppLayout'
 import { Logo } from '../layout/Logo'
-import { navItems, pageEntry } from '../layout/nav'
+import { NAV_GROUPS, navItems, pageEntry } from '../layout/nav'
+import { Toaster } from '../ui/Toaster'
 import { Notifications, PILL, PILL_DOT, Profile } from '../layout/Topbar'
 import { Meter } from '../ui/Meter'
 import { Popover } from '../ui/Popover'
@@ -272,6 +273,7 @@ export function Desktop() {
           />
         )}
       </main>
+      <Toaster className="bottom-5" />
     </div>
   )
   return mode === 'demo' ? layout : <WhatsNewProvider>{layout}</WhatsNewProvider>
@@ -334,12 +336,21 @@ function TopBar({
       >
         {/* Any choice closes the menu: the click outside its panel does it. */}
         <div className="py-1.5" onClick={() => document.dispatchEvent(new MouseEvent('mousedown'))}>
-          {navItems(viewer).map(({ to, label, icon: Icon }) => (
-            <button key={to} type="button" className={entry} onClick={() => onOpen(to)}>
-              <Icon className="size-4 text-muted" aria-hidden />
-              {label}
-            </button>
-          ))}
+          {NAV_GROUPS.map((g) => {
+            const items = navItems(viewer).filter((i) => i.group === g.key)
+            if (items.length === 0) return null
+            return (
+              <div key={g.key} role="group" aria-label={g.label}>
+                <p className="px-4 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-muted/80 uppercase">{g.label}</p>
+                {items.map(({ to, label, icon: Icon }) => (
+                  <button key={to} type="button" className={entry} onClick={() => onOpen(to)}>
+                    <Icon className="size-4 text-muted" aria-hidden />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )
+          })}
           <div className="my-1.5 border-t border-line" />
           <button type="button" className={entry} disabled={wins.length === 0} title={wins.length === 0 ? t('desktop.noWindow') : undefined} onClick={onCloseAll}>
             <X className="size-4 text-muted" aria-hidden />

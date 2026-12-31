@@ -12,9 +12,9 @@ import { TalkButton } from '../components/cameras/TalkButton'
 import { RecordingBadge } from '../components/cameras/RecordingBadge'
 import { SeenObjects } from '../components/cameras/SeenObjects'
 import { TimelapseCard } from '../components/cameras/TimelapseCard'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClass } from '../components/ui/Button'
 import { Badge, Card, CardHeader, InfoList } from '../components/ui/Card'
-import { EmptyState, ErrorState, LoadingState } from '../components/ui/States'
+import { EmptyState, ErrorState, LoadingState, reloadPage } from '../components/ui/States'
 import { CameraStatusBadge } from '../components/ui/StatusIndicator'
 import { Segmented, Tabs } from '../components/ui/Tabs'
 import { useIsViewer, useReadOnly } from '../auth/AuthGate'
@@ -109,7 +109,7 @@ function RecordingsTab({ camera }: { camera: Camera }) {
                   {t('common.play')}
                 </Button>
                 {r.url ? (
-                  <a href={withBase(r.url)} download className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium hover:bg-line/60">
+                  <a href={withBase(r.url)} download className={buttonClass('secondary', 'sm')}>
                     <Download className="size-3.5" aria-hidden /> MP4
                   </a>
                 ) : (
@@ -182,7 +182,7 @@ export function CameraDetailPage({ id }: { id: string }) {
   )
 
   if (!camera) {
-    if (!loaded) return error ? <ErrorState error={error} /> : <LoadingState />
+    if (!loaded) return error ? <ErrorState error={error} onRetry={reloadPage} /> : <LoadingState />
     return (
       <Card>
         <EmptyState title={t('cameraDetail.cameraNotFound')}>

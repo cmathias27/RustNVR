@@ -514,7 +514,7 @@ export function SettingsPage() {
   const group = groups.find((g) => g.items.some((i) => i.key === category))
   return (
     <>
-      <PageHeader title={t('settings.settings')} />
+      <PageHeader title={t('settings.settings')} description={t('settings.pageIntro')} />
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
         <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" links={viewer ? [] : LINKS} />
         <div className="min-w-0 space-y-2">
