@@ -877,7 +877,9 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
     let mut ok = true;
     for suffix in ["", "-wal", "-shm"] {
         let from = with_suffix(&restored, suffix);
-        if from.exists() && let Err(e) = std::fs::rename(&from, with_suffix(&staged, suffix)) {
+        if from.exists()
+            && let Err(e) = std::fs::rename(&from, with_suffix(&staged, suffix))
+        {
             warn!(error = %e, "restored database not used: cannot stage it");
             ok = false;
         }
@@ -902,7 +904,8 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
     match std::fs::rename(&staged, &current) {
         Ok(()) => {
             for suffix in ["-wal", "-shm"] {
-                let _ = std::fs::rename(with_suffix(&staged, suffix), with_suffix(&current, suffix));
+                let _ =
+                    std::fs::rename(with_suffix(&staged, suffix), with_suffix(&current, suffix));
             }
             info!(kept = %kept.display(), "restored database in use, the previous one kept");
             true
