@@ -19,6 +19,7 @@ mod photo;
 mod plates;
 mod ptz;
 mod replay;
+mod restore;
 mod restream;
 mod speech;
 mod timelapse;
@@ -603,6 +604,8 @@ struct Shared {
     /// The configuration file (backups).
     config_file: Option<PathBuf>,
     /// The backup jobs (Paramètres → Sauvegarde).
+    /// The backup opened for a restore.
+    restores: restore::Restores,
     backup_jobs: backup_jobs::BackupJobs,
     /// The receiver of the backups of other RustNVR.
     vault: vault::Vault,
@@ -894,8 +897,12 @@ impl Nvr {
         // Recording does not depend on the database: without it, only
         // events and motion detection are unavailable.
         let data_dir = config.storage.data_dir();
+        let restored = restore::apply_restored_database(&data_dir);
         let database = match Database::open_after(&data_dir, last_alive(&data_dir)).await {
-            Ok(db) => Some(db),
+            Ok(db) => {
+                restore::after_start(&db, &data_dir, restored).await;
+                Some(db)
+            }
             Err(e) => {
                 warn!(dir = %data_dir.display(), error = %e, "cannot open the database: events and motion detection unavailable");
                 None
@@ -985,6 +992,7 @@ impl Nvr {
             config_file: config.config_file.clone(),
             // First: it may take the automatic backup over.
             backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
+            restores: restore::Restores::default(),
             vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
@@ -2449,6 +2457,58 @@ impl NvrControl for Controller {
                 targets,
             })
         })
+    }
+
+    fn verify_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::verify_job(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn restore_open(
+        &self,
+        input: rustnvr_api::RestoreOpenInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RestoreCatalog, ControlError>> {
+        Box::pin(async move { restore::open(&self.0, input).await })
+    }
+
+    fn restore_config_inspect(
+        &self,
+        path: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupPreview, ControlError>> {
+        Box::pin(async move { restore::config_inspect(&self.0, &path).await })
+    }
+
+    fn restore_config_apply(
+        &self,
+        path: String,
+        files: Vec<String>,
+        motion: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupRestored, ControlError>> {
+        Box::pin(async move { restore::config_apply(&self.0, &path, files, motion).await })
+    }
+
+    fn restore_run(
+        &self,
+        input: rustnvr_api::RestoreRunInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { restore::run(&self.0, input).await })
+    }
+
+    fn restore_state(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::state(&self.0).await) })
+    }
+
+    fn restore_cancel(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::cancel(&self.0).await) })
+    }
+
+    fn restore_close(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::close(&self.0).await) })
     }
 
     fn vault(&self) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {

@@ -421,6 +421,38 @@ pub trait NvrControl: Send + Sync {
         &self,
         passphrase: String,
     ) -> BoxFuture<'_, Result<BackupRecovery, ControlError>>;
+    /// Reads a few files of a backup job back now.
+    fn verify_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Opens a backup (of a job, or described) for a restore: what it
+    /// holds. One at a time: opening another closes the previous one.
+    fn restore_open(
+        &self,
+        input: RestoreOpenInput,
+    ) -> BoxFuture<'_, Result<RestoreCatalog, ControlError>>;
+    /// What restoring configuration `path` of the open backup would do.
+    fn restore_config_inspect(
+        &self,
+        path: String,
+    ) -> BoxFuture<'_, Result<BackupPreview, ControlError>>;
+    /// Restores files `files` of configuration `path` of the open backup
+    /// (and its detection settings when `motion`); used from the next start.
+    fn restore_config_apply(
+        &self,
+        path: String,
+        files: Vec<String>,
+        motion: bool,
+    ) -> BoxFuture<'_, Result<BackupRestored, ControlError>>;
+    /// Starts restoring the database, recordings and pictures chosen.
+    fn restore_run(
+        &self,
+        input: RestoreRunInput,
+    ) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// The open backup and the progress of its restore.
+    fn restore_state(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// Stops the restore running (what is written stays).
+    fn restore_cancel(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// Closes the open backup (its keys are forgotten).
+    fn restore_close(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
     /// The receiver of backups: settings and origins.
     fn vault(&self) -> BoxFuture<'_, Result<VaultView, ControlError>>;
     /// Stores whether backups are received, and where.
@@ -1150,6 +1182,10 @@ pub struct BackupJobStatus {
     pub unbackable: Vec<String>,
     /// When the next pass is due.
     pub next_pass_ms: Option<i64>,
+    /// End of the last check that the backup reads back.
+    pub last_verify_ms: Option<i64>,
+    /// What that check found wrong.
+    pub verify_problem: Option<String>,
 }
 
 /// The 3-2-1 rule: 3 copies, on 2 kinds of media, 1 away.
@@ -1174,6 +1210,174 @@ pub struct BackupRecovery {
     pub recovery_code: String,
     /// Where the backups are.
     pub targets: Vec<String>,
+}
+
+/// What opens a backup to restore from it (`POST /api/v1/restore/open`):
+/// a job of this installation, or a target described with the passphrase
+/// or the recovery code. Never shown (secrets).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreOpenInput {
+    /// A backup job of this installation.
+    #[serde(default)]
+    pub job: Option<String>,
+    /// Or a target.
+    #[serde(default)]
+    pub target: Option<rustnvr_core::config::BackupTargetConfig>,
+    /// Name of the installation on the target (`None`: the only one).
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// Its passphrase…
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// … or its recovery code.
+    #[serde(default)]
+    pub recovery_code: Option<String>,
+}
+
+/// A configuration or a database copy of a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreFile {
+    /// Path on the target (what to give back to choose it).
+    pub path: String,
+    /// When it was made.
+    pub at_ms: Option<i64>,
+    /// Size on the target.
+    pub bytes: u64,
+}
+
+/// One day of recordings of a camera in a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreDay {
+    /// `YYYY-MM-DD` (UTC).
+    pub day: String,
+    /// Segments.
+    pub files: u64,
+    /// Their size on the target.
+    pub bytes: u64,
+}
+
+/// The recordings of a camera in a backup.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreCamera {
+    /// Identifier in the backup.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// The camera exists here.
+    pub here: bool,
+    /// Days, oldest first.
+    pub days: Vec<RestoreDay>,
+}
+
+/// Pictures of a backup.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreImages {
+    /// Event pictures.
+    pub thumbnails: u64,
+    /// Time-lapses.
+    pub timelapses: u64,
+}
+
+/// What an open backup holds.
+#[derive(Clone, Debug, Serialize)]
+pub struct RestoreCatalog {
+    /// Name of the installation on the target.
+    pub origin: String,
+    /// Version of RustNVR that made it.
+    pub rustnvr: Option<String>,
+    /// When it was first made.
+    pub created_ms: Option<i64>,
+    /// Configurations, newest first.
+    pub configs: Vec<RestoreFile>,
+    /// Database copies, newest first.
+    pub databases: Vec<RestoreFile>,
+    /// Cameras with recordings.
+    pub cameras: Vec<RestoreCamera>,
+    /// Pictures.
+    pub images: RestoreImages,
+    /// The passphrase is known (the configurations can be opened).
+    pub has_passphrase: bool,
+}
+
+/// Recordings of a camera to restore.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreVideos {
+    /// Camera in the backup.
+    pub camera: String,
+    /// Camera they are restored as (`None`: the same).
+    #[serde(default)]
+    pub to: Option<String>,
+    /// First day (`YYYY-MM-DD`).
+    pub from_day: String,
+    /// Last day (included).
+    pub to_day: String,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+/// What to restore (`POST /api/v1/restore/run`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRunInput {
+    /// A database copy (its path), used from the next start.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Recordings.
+    #[serde(default)]
+    pub videos: Vec<RestoreVideos>,
+    /// Event pictures and time-lapses.
+    #[serde(default)]
+    pub images: bool,
+    /// The recordings restored are kept from the retention (a protected
+    /// period per camera).
+    #[serde(default = "default_true_bool")]
+    pub protect: bool,
+}
+
+/// Progress of a restore.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreProgress {
+    /// Still running.
+    pub running: bool,
+    /// Stopped by a person.
+    pub cancelled: bool,
+    /// Files done (written or already there).
+    pub files_done: u64,
+    /// Files to do.
+    pub files_total: u64,
+    /// Bytes read (as stored on the target).
+    pub bytes_done: u64,
+    /// Bytes to read.
+    pub bytes_total: u64,
+    /// Files already there, not written again.
+    pub skipped: u64,
+    /// File being restored.
+    pub current: Option<String>,
+    /// Files that failed (50 at most), with why.
+    pub errors: Vec<String>,
+    /// Errors beyond those listed.
+    pub more_errors: u64,
+    /// Start (milliseconds since the Unix epoch).
+    pub started_ms: i64,
+    /// End.
+    pub finished_ms: Option<i64>,
+    /// A database is ready, used from the next start.
+    pub database_ready: bool,
+}
+
+/// The open backup and its restore (`GET /api/v1/restore/status`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RestoreState {
+    /// A backup is open.
+    pub open: bool,
+    /// Its installation.
+    pub origin: Option<String>,
+    /// The last restore of it.
+    pub progress: Option<RestoreProgress>,
 }
 
 /// The receiver of backups (`GET /api/v1/vault`).

@@ -59,6 +59,9 @@ pub struct CapabilitiesDto {
     /// Backup jobs (`/backups`): recordings, pictures, database and
     /// configuration copied to a folder or an S3 bucket.
     pub backup_jobs: bool,
+    /// Restoring from a backup job or any backup (`/restore`): the
+    /// configuration, the database, recordings and pictures.
+    pub restore: bool,
     /// Backups of other RustNVR are received (`/vault`), and their videos
     /// consulted as read-only cameras.
     pub vault: bool,

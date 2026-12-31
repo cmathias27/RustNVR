@@ -34,6 +34,7 @@ mod protect;
 mod ptz;
 mod recordings;
 mod replay;
+mod restore;
 mod routes;
 mod self_update;
 mod sounds;
@@ -57,9 +58,11 @@ pub use control::{
     BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView, CameraInput,
     CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, CoralView,
     DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
-    ReplayPicture, ReplayResult, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView,
-    SpeechStatus, StreamInput, VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView,
-    VisionModelsInput, VisionModelsView, WebhookTestResult,
+    ReplayPicture, ReplayResult, RestoreCamera, RestoreCatalog, RestoreDay, RestoreFile,
+    RestoreImages, RestoreOpenInput, RestoreProgress, RestoreRunInput, RestoreState, RestoreVideos,
+    RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView, SpeechStatus, StreamInput,
+    VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView, VisionModelsInput,
+    VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;

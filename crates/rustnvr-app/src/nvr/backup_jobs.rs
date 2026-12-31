@@ -62,6 +62,8 @@ enum AlertKind {
     Blocked,
     /// No successful pass for too long.
     Stale,
+    /// Files read back were damaged or missing.
+    Verify,
 }
 
 /// Settings and running jobs.
@@ -141,6 +143,7 @@ fn legacy_job(auto: &AutoBackupConfig) -> BackupJob {
         keep_databases: 14,
         database_every_hours: 24,
         alert_after_hours: (auto.every_days.clamp(1, 30) * 24 + 24).min(720),
+        verify_every_days: 7,
         legacy: true,
     }
 }
@@ -509,6 +512,20 @@ impl Ledger for DbLedger {
                 .map_err(db_error)
         })
     }
+
+    fn sample(
+        &self,
+        prefix: &str,
+        n: u32,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<(String, u64)>, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sample(&self.job, &prefix, n)
+                .await
+                .map_err(db_error)
+        })
+    }
 }
 
 /// This NVR, for the jobs.
@@ -778,11 +795,38 @@ impl Sources for AppSources {
     fn scratch_dir(&self) -> PathBuf {
         self.scratch.clone()
     }
+
+    fn open_config(
+        &self,
+        data: Vec<u8>,
+        passphrase: String,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::backup::open(&data, &passphrase)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|_| "vérification interrompue".to_owned())?
+        })
+    }
 }
 
 /// Where `job` writes.
 async fn target_of(shared: &Shared, job: &BackupJob) -> Result<Arc<dyn Target>, String> {
-    match &job.target {
+    let origin = shared.backup_jobs.settings().origin;
+    target_for(shared, &job.target, &origin).await
+}
+
+/// The target `target`; `origin`: the installation whose files are read or
+/// written on another RustNVR.
+pub(super) async fn target_for(
+    shared: &Shared,
+    target: &BackupTargetConfig,
+    origin: &str,
+) -> Result<Arc<dyn Target>, String> {
+    match target {
         BackupTargetConfig::Folder { destination } => {
             let state = shared.state.lock().await;
             if state
@@ -824,9 +868,8 @@ async fn target_of(shared: &Shared, job: &BackupJob) -> Result<Arc<dyn Target>, 
             let code = token
                 .clone()
                 .ok_or_else(|| "code de l'origine manquant".to_owned())?;
-            let origin = shared.backup_jobs.settings().origin;
             Ok(Arc::new(
-                RustnvrTarget::new(url, &code, &origin).map_err(|e| e.message)?,
+                RustnvrTarget::new(url, &code, origin).map_err(|e| e.message)?,
             ))
         }
     }
@@ -909,6 +952,9 @@ fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<(AlertKind, String)>
     let status = r.handle.as_ref()?.status().borrow().clone();
     if let Some(b) = status.deletes_blocked {
         return Some((AlertKind::Blocked, b));
+    }
+    if let Some(v) = status.verify_problem {
+        return Some((AlertKind::Verify, format!("vérification : {v}")));
     }
     let hours = i64::from(job.map_or(24, |j| j.alert_after_hours));
     let window_ms = hours * 3_600_000;
@@ -1179,6 +1225,11 @@ pub(super) fn run_job(shared: &Shared, id: &str) -> Result<(), ControlError> {
     shared.backup_jobs.with_handle(id, JobHandle::run_now)
 }
 
+/// Reads a few files of job `id` back now.
+pub(super) fn verify_job(shared: &Shared, id: &str) -> Result<(), ControlError> {
+    shared.backup_jobs.with_handle(id, JobHandle::verify_now)
+}
+
 /// Lets job `id` make the deletions it blocked.
 pub(super) fn confirm_deletes(shared: &Shared, id: &str) -> Result<(), ControlError> {
     shared
@@ -1352,6 +1403,8 @@ fn status_dto(s: JobStatus) -> rustnvr_api::BackupJobStatus {
         deletes_blocked: s.deletes_blocked,
         unbackable: s.unbackable,
         next_pass_ms: s.next_pass_ms,
+        last_verify_ms: s.last_verify_ms,
+        verify_problem: s.verify_problem,
     }
 }
 

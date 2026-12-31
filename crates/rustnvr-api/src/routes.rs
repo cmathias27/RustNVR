@@ -123,6 +123,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
         backup_jobs: state.control.get().is_some() && state.database.get().is_some(),
+        restore: state.control.get().is_some(),
         vault: state.control.get().is_some() && state.database.get().is_some(),
         ptz: state.control.get().is_some(),
         talk: state.control.get().is_some(),
@@ -949,6 +950,20 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/backups/jobs/{id}/test", post(crate::backup::test_job))
         .route("/backups/recovery", post(crate::backup::recovery))
+        .route(
+            "/backups/jobs/{id}/verify",
+            post(crate::restore::verify_job),
+        )
+        .route("/restore/open", post(crate::restore::open))
+        .route(
+            "/restore/config/inspect",
+            post(crate::restore::config_inspect),
+        )
+        .route("/restore/config/apply", post(crate::restore::config_apply))
+        .route("/restore/run", post(crate::restore::run))
+        .route("/restore/status", get(crate::restore::status))
+        .route("/restore/cancel", post(crate::restore::cancel))
+        .route("/restore/close", post(crate::restore::close))
         .route("/vault", get(crate::vault::view).put(crate::vault::set))
         .route("/vault/origins", post(crate::vault::create_origin))
         .route(
