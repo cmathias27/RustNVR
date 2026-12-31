@@ -226,7 +226,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "restore": true, "vault": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "restore": true, "rclone": true, "vault": true, "ptz": true,
   "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
 
@@ -1690,6 +1690,70 @@ Pour toutes les destinations, le manifeste gagne `cameras: [{ "id", "name"
 }]` et, avec les vidéos, `events/<caméra>/<AAAA-MM-JJ>.jsonl[.zst][.rnvr]`
 (un `DetectionEvent` JSON par ligne : aujourd'hui et hier à chaque
 passage, les jours plus anciens au passage complet s'ils manquent).
+
+Destination `rclone` (un service en ligne configuré plus bas, `/rclone`) :
+`target: { "type": "rclone", "remote": "gdrive", "path": "RustNVR/maison" }`
+(`remote` : `[A-Za-z0-9_-]`, 40 au plus, sans `:` ; `path` : vide pour la
+racine, sinon relatif, sans `..` ni `:`) ; `encrypt` toujours vrai ;
+`offsite` vrai (le moteur compte un service rclone de type `local` ou
+`alias` comme sur place). `target_label` : `service en ligne « gdrive »,
+dossier « RustNVR/maison »`. Un service absent ou rclone arrêté : la tâche
+est en erreur avec la raison.
+
+### `/api/v1/rclone` : services en ligne (rclone)
+
+Administrateurs seulement ; `capabilities.rclone` vrai quand `rclone
+version` marche au démarrage (programme `RUSTNVR_RCLONE` ou `rclone` du
+`PATH`) et que RustNVR a un fichier de configuration. RustNVR lance un seul
+`rclone rcd` à la première utilisation (`127.0.0.1`, port libre,
+utilisateur et mot de passe aléatoires passés par l'environnement, `nice`
+10), avec `RCLONE_CONFIG=<dossier de config.toml>/rclone.ui.conf` (0600,
+compris dans les sauvegardes de la configuration) ; relancé s'il meurt (au
+plus une fois par minute), arrêté avec RustNVR ; sa sortie n'est jamais
+recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
+
+- `GET /rclone` → `{ "available": true, "problem": null, "remotes": [{
+  "name": "gdrive", "type": "drive" }] }` (`available` faux et `problem` :
+  rclone absent ; `problem` seul : rclone ne démarre pas).
+- `GET /rclone/providers` → `[{ "name": "drive", "description": "Google
+  Drive" }, …]` (tous les types que connaît rclone, triés).
+- `POST /rclone/remotes` `{ "name", "type" }` → `RcloneStep` : la première
+  question (400 : nom refusé ou déjà pris, type inconnu). La conversation
+  est celle de rclone (`config/create` puis `config/update` avec
+  `nonInteractive`, `all`, `continue`), donc la même pour tous les services.
+- `POST /rclone/remotes/{nom}/answer` `{ "state", "result" }` → `RcloneStep`.
+  Une réponse à une question `password` est masquée par rclone
+  (`core/obscure`) avant d'être écrite.
+- `RcloneStep` : `{ "state": "…", "question": RcloneQuestion | null,
+  "error": null | "…", "done": false }`. `done` vrai : le service est
+  configuré. `error` sans `question` : la réponse est refusée, la même
+  question est reposée (avec le `state` renvoyé). `RcloneQuestion` : `{
+  "name", "help" (anglais), "kind": "text" | "password" | "bool" | "choice" |
+  "oauth", "default" (jamais un mot de passe), "examples": [{ "value",
+  "help" }], "required", "exclusive", "advanced" }`. La question
+  `config_is_local` de rclone n'est jamais posée (RustNVR répond « non » :
+  pas de navigateur sur le serveur).
+- **OAuth** (`kind: "oauth"`, Google Drive, OneDrive, Dropbox…) : `POST
+  /rclone/remotes/{nom}/authorize` → `{ "url": "https://accounts.google.com/…" }`.
+  RustNVR lance `rclone authorize <type> [<options>] --auth-no-open-browser`
+  (la commande que rclone indique), demande lui-même l'adresse locale
+  qu'il affiche et rend l'adresse du fournisseur, à ouvrir dans un nouvel
+  onglet. Après l'accord, le navigateur arrive sur
+  `http://127.0.0.1:53682/?state=…&code=…`, qui ne s'affiche pas : `POST
+  /rclone/remotes/{nom}/authorize/finish` `{ "state", "address": "<adresse
+  collée>" }` la rejoue sur le serveur (même `state` vérifié ; seuls le
+  chemin et les paramètres de l'adresse collée sont repris), puis donne le
+  jeton à rclone → `RcloneStep`. 400 : adresse d'une autre autorisation,
+  accès refusé, code expiré (l'autorisation reste en attente tant que
+  `rclone authorize` tourne). Une seule autorisation à la fois, arrêtée
+  après 10 min ; `DELETE /rclone/remotes/{nom}/authorize` → 204
+  l'abandonne. Repli : répondre à la question avec le jeton obtenu par
+  `rclone authorize "<type>"` sur un autre ordinateur (`/answer`).
+- `POST /rclone/remotes/{nom}/test` → `{ "type": "drive", "free_bytes":
+  15000000000 | null }` (`operations/about`, sinon liste de la racine) ;
+  404 : service absent.
+- `DELETE /rclone/remotes/{nom}` → `GET /rclone` ; 409 si une tâche de
+  sauvegarde l'utilise. Ce que le service contient y reste.
 
 ### `/api/v1/restore` : restauration
 

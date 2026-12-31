@@ -71,6 +71,17 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   quelques fichiers relus et déchiffrés en entier, la dernière
   configuration ouverte ; un échec met la tâche en alerte. Testé sur des
   dossiers temporaires ; ⚠ pas encore depuis S3 ni un autre RustNVR réel.
+- Sauvegarde vers **un service en ligne par rclone** (Google Drive,
+  OneDrive, Dropbox, pCloud, WebDAV, SFTP… tous les services de rclone),
+  rclone étant installé sur le serveur (il l'est dans l'image Docker) : les
+  services se configurent dans Paramètres → Sauvegarde → « Services en
+  ligne (rclone) », par les questions de rclone lui-même présentées en
+  formulaire, **sans SSH**, connexion OAuth comprise (ouvrir la page du
+  service, accepter, coller l'adresse de la page d'arrivée). Toujours
+  chiffrée ; « Tester » montre l'espace libre. Testé avec un vrai rclone
+  1.60 sur des services `local`, `alias` et `sftp` (questions seulement) ;
+  OAuth testé avec un faux `rclone authorize` ; ⚠ pas encore avec un vrai
+  compte Google Drive.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul

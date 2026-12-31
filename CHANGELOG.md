@@ -5,6 +5,25 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.308 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegardes vers les services en ligne par rclone** (Google Drive,
+  OneDrive, Dropbox, pCloud, WebDAV, SFTP… tout ce que rclone connaît),
+  configurés **dans l'interface, sans SSH** : Paramètres → Sauvegarde →
+  « Services en ligne (rclone) » → « Ajouter un service » ; les questions
+  de rclone sont présentées une à une (« Accepter les valeurs proposées »
+  pour aller vite). Pour Google Drive et les autres services à connexion
+  OAuth : « Ouvrir la page de connexion », accepter, puis coller l'adresse
+  de la page qui ne s'affiche pas (`http://127.0.0.1:53682/…`) ; repli :
+  coller un jeton obtenu avec `rclone authorize` sur un autre ordinateur.
+  Nouvelle destination « Service en ligne (rclone) » dans l'éditeur de
+  tâche (service et dossier), toujours chiffrée.
+- rclone est facultatif, détecté au démarrage (`RUSTNVR_RCLONE` ou
+  `rclone` du `PATH`) ; il est ajouté à l'image Docker. Les services sont
+  dans `rclone.ui.conf` à côté de `config.toml`, compris dans les
+  sauvegardes de la configuration.
+
 ## 2026.12.307 (fork, 2026-12-31)
 
 ### Nouveautés
