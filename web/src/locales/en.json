@@ -850,6 +850,7 @@
   "cameras.onMotion": "On motion",
   "cameras.onlineLiveView": "online (live view)",
   "cameras.pausedUntilResumedOrRestarted": "Paused until resumed or restarted",
+  "cameras.preview": "Preview",
   "cameras.rTSPState": "RTSP state",
   "cameras.recordAll": "Record all",
   "cameras.recordName": "Record {name}",

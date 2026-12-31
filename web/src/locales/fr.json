@@ -850,6 +850,7 @@
   "cameras.onMotion": "Sur mouvement",
   "cameras.onlineLiveView": "en ligne (direct)",
   "cameras.pausedUntilResumedOrRestarted": "En pause jusqu’à la reprise ou au redémarrage",
+  "cameras.preview": "Aperçu",
   "cameras.rTSPState": "État RTSP",
   "cameras.recordAll": "Tout enregistrer",
   "cameras.recordName": "Enregistrer {name}",

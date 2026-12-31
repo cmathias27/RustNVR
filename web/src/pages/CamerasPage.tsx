@@ -13,6 +13,7 @@ import { useReadOnly } from '../auth/AuthGate'
 import { describeError } from '../api/client'
 import { deleteCamera, probeCamera, setAudio } from '../api/endpoints'
 import { PauseButton } from '../components/cameras/PauseButton'
+import { CameraPreview } from '../components/cameras/PhoneCameras'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { destinationsLabel, formatBitrate, formatDuration, formatNumber, formatResolution } from '../lib/format'
 import { Link, navigate } from '../lib/router'
@@ -33,6 +34,20 @@ function CameraLink({ camera }: { camera: Camera }) {
     </Link>
   )
 }
+/** A small live preview of the camera (sub stream, else a still picture); opens its page. */
+function Preview({ camera, className = '' }: { camera: Camera; className?: string }) {
+  return (
+    <Link to={cameraHref(camera)} aria-label={t('cameraCard.openName', { name: camera.name })} className={`relative block aspect-video overflow-hidden rounded-md bg-black ${camera.motion.active ? 'ring-2 ring-motion' : ''} ${className}`}>
+      <CameraPreview camera={camera} />
+      {camera.status !== 'online' && (
+        <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[11px] text-white/80">
+          {camera.status === 'paused' ? t('common.paused') : camera.status === 'connecting' ? t('common.connecting') : t('phoneCameras.offline')}
+        </span>
+      )}
+    </Link>
+  )
+}
+
 function rtspState(c: Camera): string {
   switch (c.status) {
     case 'online':
@@ -287,6 +302,7 @@ export function CamerasPage() {
             <table className="w-full text-sm">
               <thead className="border-b border-line text-left text-xs text-muted">
                 <tr>
+                  <th className="px-4 py-3 font-medium">{t('cameras.preview')}</th>
                   <th className="px-4 py-3 font-medium">{t('common.camera')}</th>
                   <th className="px-4 py-3 font-medium">{t('cameras.rTSPState')}</th>
                   <th className="px-4 py-3 font-medium">{t('cameras.streams')}</th>
@@ -298,6 +314,9 @@ export function CamerasPage() {
               <tbody className="divide-y divide-line">
                 {cameras.map((c) => (
                   <tr key={c.id} className="align-top hover:bg-line/20">
+                    <td className="py-3 pr-1 pl-4">
+                      <Preview camera={c} className="w-40" />
+                    </td>
                     <td className="px-4 py-3">
                       <CameraLink camera={c} />
                       <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
@@ -354,6 +373,7 @@ export function CamerasPage() {
                 }}
               >
                 <Card className="space-y-2 p-4 hover:bg-line/20">
+                  <Preview camera={c} />
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <CameraLink camera={c} />
