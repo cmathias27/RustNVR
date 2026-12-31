@@ -880,7 +880,11 @@ pub(crate) mod tests {
             eprintln!("rclone absent: test skipped");
             return None;
         }
-        Some(Rclone::new(program, dir.join("rclone.ui.conf")))
+        Some(Rclone::new(
+            program,
+            dir.join("rclone.ui.conf"),
+            dir.to_path_buf(),
+        ))
     }
 
     #[test]
