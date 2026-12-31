@@ -216,6 +216,7 @@ pub struct ApiState {
     timelapse_jobs: Mutex<HashMap<(String, String), crate::timelapse::Job>>,
     /// Whether FFmpeg could be started (snapshots and motion detection need it).
     pub(crate) ffmpeg_available: OnceLock<bool>,
+    pub(crate) rclone_available: OnceLock<bool>,
     /// Object recognition provider, when one is configured.
     pub(crate) ai_provider: RwLock<Option<String>>,
     /// Last check for new versions.
@@ -321,6 +322,7 @@ impl ApiState {
             journeys: RwLock::new(rustnvr_core::journey::JourneySettings::default()),
             timelapse_jobs: Mutex::new(HashMap::new()),
             ffmpeg_available: OnceLock::new(),
+            rclone_available: OnceLock::new(),
             ai_provider: RwLock::new(None),
             updates: RwLock::new(crate::dto::UpdateStatus {
                 current: rustnvr_core::release_version().to_owned(),
@@ -664,6 +666,11 @@ impl ApiState {
         let _ = self.ffmpeg_available.set(available);
     }
 
+    /// Records whether rclone works (backups to online services).
+    pub fn set_rclone_available(&self, available: bool) {
+        let _ = self.rclone_available.set(available);
+    }
+
     /// Records the result of a check for new versions.
     pub fn set_update_status(&self, status: crate::dto::UpdateStatus) {
         *self.updates.write().unwrap_or_else(|e| e.into_inner()) = status;
@@ -771,6 +778,10 @@ impl ApiState {
     /// Records the destinations short of space (shown by `GET /system`).
     pub fn set_low_space(&self, names: Vec<String>) {
         *self.low_space.write().unwrap_or_else(|e| e.into_inner()) = names;
+    }
+
+    pub(crate) fn rclone_ok(&self) -> bool {
+        self.rclone_available.get().copied().unwrap_or(false)
     }
 
     pub(crate) fn ffmpeg_ok(&self) -> bool {

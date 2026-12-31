@@ -1214,6 +1214,34 @@ pub const MANAGED_BACKUP_JOBS_FILE: &str = "backups.ui.toml";
 /// the receiver of backups (Réception des sauvegardes): whether it is
 /// enabled, its folder and its origins. Owner only.
 pub const MANAGED_VAULT_FILE: &str = "vault.ui.toml";
+/// Name of the file, next to the configuration file, holding the online
+/// services configured for rclone in the web interface (`RCLONE_CONFIG` of
+/// the `rclone rcd` RustNVR runs). rclone's own format, owner only.
+pub const MANAGED_RCLONE_FILE: &str = "rclone.ui.conf";
+/// Longest name of an rclone service.
+pub const RCLONE_REMOTE_MAX: usize = 40;
+
+/// A name of an rclone service RustNVR accepts: letters, digits, `_`, `-`.
+pub fn valid_rclone_remote(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= RCLONE_REMOTE_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A folder in an rclone service: empty (its root) or relative, plain,
+/// `/`-separated.
+pub fn valid_rclone_path(path: &str) -> bool {
+    path.is_empty()
+        || !(path.contains('\\')
+            || path.contains('\0')
+            || path.contains(':')
+            || path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == ".."))
+}
+
 /// Longest name of a backup job.
 pub const BACKUP_JOB_NAME_MAX: usize = 60;
 /// Longest identifier of an origin (`[a-z0-9-]`, no `_`).
@@ -1554,6 +1582,14 @@ pub enum BackupTargetConfig {
         )]
         token: Option<Secret>,
     },
+    /// An online service configured for rclone (Google Drive, OneDrive…).
+    Rclone {
+        /// Name of the service in `rclone.ui.conf` (without `:`).
+        remote: String,
+        /// Folder in it (empty: its root).
+        #[serde(default)]
+        path: String,
+    },
 }
 
 /// An S3-compatible bucket of a backup job.
@@ -1794,6 +1830,23 @@ impl BackupJobsConfig {
                         .is_some_and(|t| rustnvr_code_origin(t.expose()).is_none())
                     {
                         out.push(format!("{what} : code de l'origine mal recopié (rnvr1.…)"));
+                    }
+                }
+                BackupTargetConfig::Rclone { remote, path } => {
+                    if !j.encrypt {
+                        out.push(format!(
+                            "{what} : une sauvegarde vers un service en ligne est toujours chiffrée"
+                        ));
+                    }
+                    if !valid_rclone_remote(remote) {
+                        out.push(format!(
+                            "{what} : choisissez le service en ligne (lettres, chiffres, _ et -)"
+                        ));
+                    }
+                    if !valid_rclone_path(path) {
+                        out.push(format!(
+                            "{what} : dossier du service refusé (relatif, sans « .. » ni « : »)"
+                        ));
                     }
                 }
             }
@@ -4081,6 +4134,41 @@ mod tests {
         let mut good = ok.clone();
         good.jobs[0].target = BackupTargetConfig::S3(s3.clone());
         assert_eq!(good.problems(8), Vec::<String>::new());
+        let drive = BackupTargetConfig::Rclone {
+            remote: "drive".to_owned(),
+            path: "rustnvr/maison".to_owned(),
+        };
+        bad(&|c| {
+            c.jobs[0].target = drive.clone();
+            c.jobs[0].encrypt = false;
+        });
+        for (remote, path) in [
+            ("", ""),
+            ("drive:", ""),
+            ("a b", ""),
+            ("drive", "../x"),
+            ("drive", "/x"),
+            ("drive", "a:b"),
+        ] {
+            bad(&|c| {
+                c.jobs[0].target = BackupTargetConfig::Rclone {
+                    remote: remote.to_owned(),
+                    path: path.to_owned(),
+                }
+            });
+        }
+        let mut good = ok.clone();
+        good.jobs[0].target = drive;
+        assert_eq!(good.problems(8), Vec::<String>::new());
+        let parsed: BackupTargetConfig =
+            toml::from_str("type = \"rclone\"\nremote = \"drive\"\n").expect("toml");
+        assert_eq!(
+            parsed,
+            BackupTargetConfig::Rclone {
+                remote: "drive".to_owned(),
+                path: String::new()
+            }
+        );
         // A job off needs no passphrase.
         let mut off = ok.clone();
         off.jobs[0].enabled = false;

@@ -14,7 +14,7 @@ use crate::backup::{MIN_PASSPHRASE, write_private_bytes};
 use rustnvr_api::ControlError;
 use rustnvr_backup::{
     CameraSource, FolderTarget, JobHandle, JobSpec, JobStatus, Ledger, MasterKey, ObjectTarget,
-    RustnvrTarget, S3Settings, Sources, Target,
+    RcloneTarget, RustnvrTarget, S3Settings, Sources, Target,
 };
 use rustnvr_core::config::{
     AutoBackupConfig, BackupContents, BackupJob, BackupJobsConfig, BackupMode, BackupRetention,
@@ -864,6 +864,14 @@ pub(super) async fn target_for(
                 ObjectTarget::s3(&settings).map_err(|e| e.message)?,
             ))
         }
+        BackupTargetConfig::Rclone { remote, path } => {
+            let rclone = shared.rclone.as_ref().map_err(Clone::clone)?;
+            Ok(Arc::new(
+                RcloneTarget::new(rclone.clone(), remote, path)
+                    .await
+                    .map_err(|e| e.message)?,
+            ))
+        }
         BackupTargetConfig::Rustnvr { url, token } => {
             let code = token
                 .clone()
@@ -1315,6 +1323,14 @@ pub(super) fn recovery(
             BackupTargetConfig::Rustnvr { url, .. } => {
                 format!("{} : un autre RustNVR ({url})", j.name)
             }
+            BackupTargetConfig::Rclone { remote, path } => format!(
+                "{} : service en ligne rclone « {remote} », dossier {}{}{} (fichier {})",
+                j.name,
+                path,
+                if path.is_empty() { "" } else { "/" },
+                settings.origin,
+                rustnvr_core::config::MANAGED_RCLONE_FILE
+            ),
         })
         .collect();
     Ok((settings.origin, key.recovery_code(), targets))
@@ -1325,6 +1341,12 @@ fn target_label(job: &BackupJob) -> String {
     match &job.target {
         BackupTargetConfig::Folder { destination } => format!("stockage « {destination} »"),
         BackupTargetConfig::Rustnvr { url, .. } => format!("RustNVR distant ({url})"),
+        BackupTargetConfig::Rclone { remote, path } if path.is_empty() => {
+            format!("service en ligne « {remote} »")
+        }
+        BackupTargetConfig::Rclone { remote, path } => {
+            format!("service en ligne « {remote} », dossier « {path} »")
+        }
         BackupTargetConfig::S3(s) => {
             let place = if s.prefix.is_empty() {
                 s.bucket.clone()
@@ -1343,20 +1365,24 @@ fn target_label(job: &BackupJob) -> String {
     }
 }
 
-/// Whether `job` writes away from the server (a provider, another RustNVR).
+/// Whether `job` writes away from the server (a provider, another RustNVR,
+/// an online service: an rclone `local` or `alias` one counts too here).
 fn offsite(job: &BackupJob) -> bool {
     matches!(
         job.target,
-        BackupTargetConfig::S3(_) | BackupTargetConfig::Rustnvr { .. }
+        BackupTargetConfig::S3(_)
+            | BackupTargetConfig::Rustnvr { .. }
+            | BackupTargetConfig::Rclone { .. }
     )
 }
 
-/// Where a copy is: `disk:<destination>`, `s3:<service>` or
-/// `rustnvr:<receiver>`.
+/// Where a copy is: `disk:<destination>`, `s3:<service>`,
+/// `rustnvr:<receiver>` or `rclone:<service>`.
 fn medium_of(job: &BackupJob) -> String {
     match &job.target {
         BackupTargetConfig::Folder { destination } => format!("disk:{destination}"),
         BackupTargetConfig::Rustnvr { url, .. } => format!("rustnvr:{url}"),
+        BackupTargetConfig::Rclone { remote, .. } => format!("rclone:{remote}"),
         BackupTargetConfig::S3(s) => {
             format!("s3:{}", s.endpoint.as_deref().unwrap_or("aws"))
         }
@@ -1460,7 +1486,7 @@ pub(super) async fn view(shared: &Shared) -> rustnvr_api::BackupsView {
                     has_secret = token.as_ref().is_some_and(|t| !t.expose().is_empty());
                     *token = None;
                 }
-                BackupTargetConfig::Folder { .. } => {}
+                BackupTargetConfig::Folder { .. } | BackupTargetConfig::Rclone { .. } => {}
             }
             let (status, alert) = statuses
                 .remove(&j.id)

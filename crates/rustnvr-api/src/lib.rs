@@ -32,6 +32,7 @@ pub mod power;
 mod preview;
 mod protect;
 mod ptz;
+mod rclone;
 mod recordings;
 mod replay;
 mod restore;
@@ -58,11 +59,12 @@ pub use control::{
     BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView, CameraInput,
     CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, CoralView,
     DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
-    ReplayPicture, ReplayResult, RestoreCamera, RestoreCatalog, RestoreDay, RestoreFile,
-    RestoreImages, RestoreOpenInput, RestoreProgress, RestoreRunInput, RestoreState, RestoreVideos,
-    RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView, SpeechStatus, StreamInput,
-    VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView, VisionModelsInput,
-    VisionModelsView, WebhookTestResult,
+    RcloneAuthorize, RcloneExample, RcloneProvider, RcloneQuestion, RcloneRemote, RcloneStep,
+    RcloneTest, RcloneView, ReplayPicture, ReplayResult, RestoreCamera, RestoreCatalog, RestoreDay,
+    RestoreFile, RestoreImages, RestoreOpenInput, RestoreProgress, RestoreRunInput, RestoreState,
+    RestoreVideos, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView, SpeechStatus,
+    StreamInput, VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView,
+    VisionModelsInput, VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;

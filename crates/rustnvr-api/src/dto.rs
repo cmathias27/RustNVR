@@ -62,6 +62,9 @@ pub struct CapabilitiesDto {
     /// Restoring from a backup job or any backup (`/restore`): the
     /// configuration, the database, recordings and pictures.
     pub restore: bool,
+    /// rclone works on the server: backups to online services (Google
+    /// Drive, OneDrive…) configured from the interface (`/rclone`).
+    pub rclone: bool,
     /// Backups of other RustNVR are received (`/vault`), and their videos
     /// consulted as read-only cameras.
     pub vault: bool,

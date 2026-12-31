@@ -124,6 +124,9 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         backup: state.control.get().is_some(),
         backup_jobs: state.control.get().is_some() && state.database.get().is_some(),
         restore: state.control.get().is_some(),
+        rclone: state.control.get().is_some()
+            && state.database.get().is_some()
+            && state.rclone_ok(),
         vault: state.control.get().is_some() && state.database.get().is_some(),
         ptz: state.control.get().is_some(),
         talk: state.control.get().is_some(),
@@ -964,6 +967,23 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/restore/status", get(crate::restore::status))
         .route("/restore/cancel", post(crate::restore::cancel))
         .route("/restore/close", post(crate::restore::close))
+        .route("/rclone", get(crate::rclone::view))
+        .route("/rclone/providers", get(crate::rclone::providers))
+        .route("/rclone/remotes", post(crate::rclone::create))
+        .route(
+            "/rclone/remotes/{name}",
+            axum::routing::delete(crate::rclone::delete),
+        )
+        .route("/rclone/remotes/{name}/answer", post(crate::rclone::answer))
+        .route("/rclone/remotes/{name}/test", post(crate::rclone::test))
+        .route(
+            "/rclone/remotes/{name}/authorize",
+            post(crate::rclone::authorize).delete(crate::rclone::authorize_cancel),
+        )
+        .route(
+            "/rclone/remotes/{name}/authorize/finish",
+            post(crate::rclone::authorize_finish),
+        )
         .route("/vault", get(crate::vault::view).put(crate::vault::set))
         .route("/vault/origins", post(crate::vault::create_origin))
         .route(

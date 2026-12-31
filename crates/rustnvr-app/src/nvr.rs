@@ -18,6 +18,7 @@ mod parked;
 mod photo;
 mod plates;
 mod ptz;
+mod rclone;
 mod replay;
 mod restore;
 mod restream;
@@ -607,6 +608,8 @@ struct Shared {
     /// The backup opened for a restore.
     restores: restore::Restores,
     backup_jobs: backup_jobs::BackupJobs,
+    /// rclone (online services), or why it cannot be used.
+    rclone: Result<Arc<rustnvr_backup::Rclone>, String>,
     /// The receiver of the backups of other RustNVR.
     vault: vault::Vault,
     /// Automatic backups of the configuration.
@@ -992,6 +995,7 @@ impl Nvr {
             config_file: config.config_file.clone(),
             // First: it may take the automatic backup over.
             backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
+            rclone: rclone::detect(config.config_file.as_deref()).await,
             restores: restore::Restores::default(),
             vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
@@ -1151,6 +1155,9 @@ impl Nvr {
         }
         restream::stop(&self.shared).await;
         self.shared.engine.cancel.cancel();
+        if let Ok(r) = &self.shared.rclone {
+            r.stop().await;
+        }
         let running: Vec<CameraRuntime> = self
             .shared
             .state
@@ -2511,6 +2518,67 @@ impl NvrControl for Controller {
         Box::pin(async move { Ok(restore::close(&self.0).await) })
     }
 
+    fn rclone(&self) -> BoxFuture<'_, Result<rustnvr_api::RcloneView, ControlError>> {
+        Box::pin(async move { Ok(rclone::view(&self.0).await) })
+    }
+
+    fn rclone_providers(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<rustnvr_api::RcloneProvider>, ControlError>> {
+        Box::pin(async move { rclone::providers(&self.0).await })
+    }
+
+    fn rclone_create(
+        &self,
+        name: String,
+        kind: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::create(&self.0, &name, &kind).await })
+    }
+
+    fn rclone_answer(
+        &self,
+        name: String,
+        state: String,
+        result: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::answer(&self.0, &name, &state, &result).await })
+    }
+
+    fn rclone_delete(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneView, ControlError>> {
+        Box::pin(async move { rclone::delete(&self.0, &name).await })
+    }
+
+    fn rclone_test(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneTest, ControlError>> {
+        Box::pin(async move { rclone::test(&self.0, &name).await })
+    }
+
+    fn rclone_authorize(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneAuthorize, ControlError>> {
+        Box::pin(async move { rclone::authorize(&self.0, &name).await })
+    }
+
+    fn rclone_authorize_finish(
+        &self,
+        name: String,
+        state: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::authorize_finish(&self.0, &name, &state, &address).await })
+    }
+
+    fn rclone_authorize_cancel(&self, name: String) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move { rclone::authorize_cancel(&self.0, &name).await })
+    }
+
     fn vault(&self) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
         Box::pin(async move { Ok(vault::view(&self.0).await) })
     }
@@ -2811,6 +2879,7 @@ async fn start_web(
         }
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
+    state.set_rclone_available(shared.rclone.is_ok());
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
     if let Some(dir) = shared.lang_dir() {
         state.set_lang_dir(dir);

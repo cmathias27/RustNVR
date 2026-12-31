@@ -453,6 +453,43 @@ pub trait NvrControl: Send + Sync {
     fn restore_cancel(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
     /// Closes the open backup (its keys are forgotten).
     fn restore_close(&self) -> BoxFuture<'_, Result<RestoreState, ControlError>>;
+    /// rclone: available or why not, the online services configured.
+    fn rclone(&self) -> BoxFuture<'_, Result<RcloneView, ControlError>>;
+    /// The types of services rclone knows.
+    fn rclone_providers(&self) -> BoxFuture<'_, Result<Vec<RcloneProvider>, ControlError>>;
+    /// Starts configuring service `name` of type `kind`: the first question.
+    fn rclone_create(
+        &self,
+        name: String,
+        kind: String,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Answers `result` to the question of `state` of service `name`.
+    fn rclone_answer(
+        &self,
+        name: String,
+        state: String,
+        result: String,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Removes service `name` (what it holds stays there).
+    fn rclone_delete(&self, name: String) -> BoxFuture<'_, Result<RcloneView, ControlError>>;
+    /// Tries service `name`.
+    fn rclone_test(&self, name: String) -> BoxFuture<'_, Result<RcloneTest, ControlError>>;
+    /// Starts the OAuth authorization asked by service `name`: the address
+    /// of the provider.
+    fn rclone_authorize(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<RcloneAuthorize, ControlError>>;
+    /// Ends it with the address the browser was sent back to, and answers
+    /// the question of `state` with the token.
+    fn rclone_authorize_finish(
+        &self,
+        name: String,
+        state: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
+    /// Stops the OAuth authorization of service `name`.
+    fn rclone_authorize_cancel(&self, name: String) -> BoxFuture<'_, Result<(), ControlError>>;
     /// The receiver of backups: settings and origins.
     fn vault(&self) -> BoxFuture<'_, Result<VaultView, ControlError>>;
     /// Stores whether backups are received, and where.
@@ -1378,6 +1415,97 @@ pub struct RestoreState {
     pub origin: Option<String>,
     /// The last restore of it.
     pub progress: Option<RestoreProgress>,
+}
+
+/// rclone and its online services (`GET /api/v1/rclone`); never a secret.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RcloneView {
+    /// rclone works on the server.
+    pub available: bool,
+    /// Why the services cannot be used now (rclone absent, stopped…).
+    pub problem: Option<String>,
+    /// The services configured.
+    pub remotes: Vec<RcloneRemote>,
+}
+
+/// An online service configured for rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneRemote {
+    /// Its name.
+    pub name: String,
+    /// Its type (`drive`, `onedrive`…).
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// A type of service rclone knows.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneProvider {
+    /// Its name (`drive`…).
+    pub name: String,
+    /// What it is (English, rclone's words).
+    pub description: String,
+}
+
+/// A possible answer to a question of rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneExample {
+    /// The value.
+    pub value: String,
+    /// What it means (English).
+    pub help: String,
+}
+
+/// A question of rclone's configuration conversation.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneQuestion {
+    /// Name of the option (`host`, `client_id`…).
+    pub name: String,
+    /// Help (English, rclone's words; empty for `oauth`).
+    pub help: String,
+    /// `text`, `password`, `bool`, `choice` or `oauth` (an authorization in
+    /// the browser, `/rclone/remotes/{name}/authorize`).
+    pub kind: &'static str,
+    /// Value proposed (never a password).
+    pub default: String,
+    /// Possible answers.
+    pub examples: Vec<RcloneExample>,
+    /// An answer is needed.
+    pub required: bool,
+    /// Only the examples are accepted.
+    pub exclusive: bool,
+    /// An advanced option.
+    pub advanced: bool,
+}
+
+/// Where a configuration conversation is.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneStep {
+    /// To give back with the answer.
+    pub state: String,
+    /// The next question (`None`: see `done` and `error`).
+    pub question: Option<RcloneQuestion>,
+    /// Why the last answer was refused: the same question is asked again.
+    pub error: Option<String>,
+    /// The service is configured.
+    pub done: bool,
+}
+
+/// What `POST /rclone/remotes/{name}/test` found.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneTest {
+    /// Type of the service.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Free space, when the service tells it.
+    pub free_bytes: Option<u64>,
+}
+
+/// An OAuth authorization started.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneAuthorize {
+    /// Address of the provider, to open in a new tab.
+    pub url: String,
 }
 
 /// The receiver of backups (`GET /api/v1/vault`).
