@@ -1545,6 +1545,37 @@ impl Job {
         healthy
     }
 
+    /// Pending follow-retention deletions that still exist on the target.
+    ///
+    /// The ledger is an index, not proof that a remote object remains: list
+    /// the target before deleting and forget entries that disappeared.
+    async fn existing_follow_deletes(&self) -> Result<Vec<String>, TargetError> {
+        let pending = self
+            .ledger
+            .pending_deletes(DELETES_PER_PASS)
+            .await
+            .map_err(other)?;
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed: HashSet<String> = self
+            .target
+            .list(&self.origin_prefix())
+            .await?
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        let mut existing = Vec::new();
+        for path in pending {
+            if listed.contains(&path) {
+                existing.push(path);
+            } else {
+                self.ledger.deleted(&path).await.map_err(other)?;
+            }
+        }
+        Ok(existing)
+    }
+
     /// Deletions due: those of the retention (« follow »), those beyond the
     /// days kept or the largest size; checked by the guards, by batches,
     /// the whole wave counted.
@@ -1604,10 +1635,7 @@ impl Job {
         let mut blocked: Vec<String> = Vec::new();
         loop {
             let follow: Vec<String> = if follows {
-                self.ledger
-                    .pending_deletes(DELETES_PER_PASS)
-                    .await
-                    .map_err(other)?
+                self.existing_follow_deletes().await?
             } else {
                 Vec::new()
             };

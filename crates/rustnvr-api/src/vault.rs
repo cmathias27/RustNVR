@@ -441,7 +441,11 @@ pub(crate) async fn put_file(
     let mut room = MAX_FILE;
     if let Some(quota) = o.quota_bytes {
         let used = used(&state, &receiver, &o.id).await;
-        room = room.min((quota + old).saturating_sub(used));
+        // Replacing an existing file reuses its current bytes. Subtract them
+        // before applying the quota, avoiding `quota + old` overflow and
+        // leaving exactly the room available for the replacement body.
+        let used_without_old = used.saturating_sub(old);
+        room = room.min(quota.saturating_sub(used_without_old));
     }
     let announced = headers
         .get(header::CONTENT_LENGTH)
