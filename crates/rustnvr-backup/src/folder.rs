@@ -81,7 +81,7 @@ impl FolderTarget {
             let mut file = private_file(&part).map_err(|e| io_error(&part, &e))?;
             let mut n = 0u64;
             while let Some(piece) = body.blocking_recv() {
-                let piece = piece.map_err(|e| TargetError::other(format!("lecture : {e}")))?;
+                let piece = piece.map_err(|e| body_error(&e))?;
                 file.write_all(&piece).map_err(|e| io_error(&part, &e))?;
                 n += piece.len() as u64;
             }
@@ -118,7 +118,14 @@ impl FolderTarget {
                 };
                 let path = entry.path();
                 if kind.is_dir() {
-                    stack.push(path);
+                    // Only the folders that may hold the prefix.
+                    let wanted = relative(&self.root, &path).is_some_and(|rel| {
+                        let rel = format!("{rel}/");
+                        rel.starts_with(prefix) || prefix.starts_with(&rel)
+                    });
+                    if wanted {
+                        stack.push(path);
+                    }
                     continue;
                 }
                 let Some(rel) = relative(&self.root, &path) else {
@@ -145,6 +152,18 @@ impl FolderTarget {
         }
         remove_empty_dirs(&self.root, file.parent());
         Ok(())
+    }
+}
+
+/// A failure to read what is sent: a local file gone is « not found ».
+pub(crate) fn body_error(e: &io::Error) -> TargetError {
+    if e.kind() == io::ErrorKind::NotFound {
+        TargetError {
+            kind: TargetErrorKind::NotFound,
+            message: format!("lecture : {e}"),
+        }
+    } else {
+        TargetError::other(format!("lecture : {e}"))
     }
 }
 

@@ -149,6 +149,8 @@ retenus vides).
 | `<p>/disk_low` | `ON` / `OFF` (un point de stockage à court d'espace) | oui |
 | `<p>/storage_problem` | `ON` / `OFF` (un point de stockage inutilisable : partage non monté, en lecture seule, qui ne répond pas…) ; entité « Stockage dégradé » | oui |
 | `<p>/backup_problem` | `ON` / `OFF` (une sauvegarde en alerte : pas de réussite depuis trop longtemps, suppressions bloquées) ; entité « Sauvegarde en alerte » | oui |
+| `<p>/last_backup` | fin de la dernière sauvegarde réussie (UTC, ISO 8601) ; entité « Dernière sauvegarde » (horodatage) | oui |
+| `<p>/backup/run` | n'importe quoi (commande) : chaque sauvegarde activée fait un passage maintenant ; bouton « Sauvegarder maintenant » | — |
 
 Exemple de message `event` :
 

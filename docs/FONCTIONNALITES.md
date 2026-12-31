@@ -44,7 +44,9 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   compatible S3 : instantanées ou programmées, chiffrées (clé de secours
   imprimable), compressées au choix, qui suivent la rétention du serveur ou
   gardent plus longtemps, avec garde-fous contre les suppressions massives,
-  règle 3-2-1 et alertes (bandeau, webhooks, Home Assistant). Testé sur des
+  règle 3-2-1 et alertes (bandeau et notifications de l'interface,
+  webhooks « Sauvegarde en alerte », Home Assistant : « Sauvegarde en
+  alerte », « Dernière sauvegarde », bouton « Sauvegarder maintenant »). Testé sur des
   dossiers temporaires ; ⚠ S3 pas encore essayé contre un vrai prestataire.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées

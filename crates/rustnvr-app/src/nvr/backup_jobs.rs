@@ -41,13 +41,27 @@ const SHARE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A job started, or why it could not be.
 struct Running {
     name: String,
-    handle: Option<JobHandle>,
+    handle: Option<Arc<JobHandle>>,
     cancel: CancellationToken,
     started: Instant,
     /// Why it cannot start (target unknown…).
     failed: Option<String>,
-    /// The alert last published (`None`: fine).
+    /// Why it is in alert (`None`: fine).
     alert: Option<String>,
+    /// The kind of alert last published: a change of words (an error, a
+    /// count) is not a new alert.
+    alert_kind: Option<AlertKind>,
+}
+
+/// Why a job is in alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlertKind {
+    /// It cannot start.
+    Failed,
+    /// Deletions wait for a confirmation.
+    Blocked,
+    /// No successful pass for too long.
+    Stale,
 }
 
 /// Settings and running jobs.
@@ -73,8 +87,12 @@ fn read_settings(path: &Path) -> Option<BackupJobsConfig> {
     };
     match toml::from_str::<BackupJobsConfig>(&text) {
         Ok(s) => Some(s),
+        // The error quotes the line, which may hold a secret: its place only.
         Err(e) => {
-            warn!(path = %path.display(), error = %e, "backups: settings unreadable, off");
+            let at = e
+                .span()
+                .map(|s| text[..s.start.min(text.len())].lines().count());
+            warn!(path = %path.display(), line = ?at, "backups: settings unreadable, off");
             None
         }
     }
@@ -143,6 +161,7 @@ fn migrate_legacy(config_file: &Path) -> Option<BackupJobsConfig> {
         return None;
     }
     let settings = BackupJobsConfig {
+        installation: new_installation_id().ok(),
         passphrase: auto.passphrase.clone(),
         jobs: vec![legacy_job(&auto)],
         ..BackupJobsConfig::default()
@@ -187,9 +206,20 @@ impl BackupJobs {
     /// With the settings next to `config_file` (taking the automatic
     /// backup over when needed).
     pub(super) fn load(config_file: Option<&Path>) -> Self {
-        let settings = config_file
+        let mut settings = config_file
             .and_then(|f| migrate_legacy(f).or_else(|| read_settings(&settings_file(f))))
             .unwrap_or_default();
+        // Settings written before the installations had an identifier: one
+        // is given, and kept.
+        if settings.installation.is_none()
+            && let Some(f) = config_file
+            && settings_file(f).exists()
+        {
+            settings.installation = new_installation_id().ok();
+            if let Err(e) = write_settings(&settings_file(f), &settings) {
+                warn!(error = %e, "backups: identifier of the installation not kept");
+            }
+        }
         Self {
             settings: std::sync::Mutex::new(settings),
             running: std::sync::Mutex::new(HashMap::new()),
@@ -235,6 +265,40 @@ impl BackupJobs {
             .collect()
     }
 
+    /// End of the last successful pass of any job.
+    pub(super) fn last_success_ms(&self) -> Option<i64> {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(|r| r.handle.as_ref()?.status().borrow().last_success_ms)
+            .max()
+    }
+
+    /// The jobs in alert: name, why.
+    pub(super) fn alerts(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(|r| Some((r.name.clone(), r.alert.clone()?)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// A pass of every running job now; how many.
+    pub(super) fn run_all(&self) -> usize {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = 0;
+        for h in running.values().filter_map(|r| r.handle.as_ref()) {
+            h.run_now();
+            n += 1;
+        }
+        n
+    }
+
     /// Whether a job is in alert.
     pub(super) fn problem(&self) -> bool {
         self.running
@@ -248,7 +312,7 @@ impl BackupJobs {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let handle = running
             .get(id)
-            .and_then(|r| r.handle.as_ref())
+            .and_then(|r| r.handle.as_deref())
             .ok_or_else(|| {
                 ControlError::NotFound(format!("aucune sauvegarde « {id} » en marche"))
             })?;
@@ -256,15 +320,31 @@ impl BackupJobs {
         Ok(())
     }
 
-    fn stop_all(&self) {
-        for (_, r) in self
+    /// Stops every job and waits for them (a pass stops at once).
+    async fn stop_all(&self) {
+        let stopped: Vec<Running> = self
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain()
-        {
+            .map(|(_, r)| r)
+            .collect();
+        for r in stopped {
             r.cancel.cancel();
+            if let Some(h) = r.handle {
+                h.stop().await;
+            }
         }
+    }
+
+    /// The running jobs.
+    fn handles(&self) -> Vec<Arc<JobHandle>> {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(|r| r.handle.clone())
+            .collect()
     }
 }
 
@@ -350,6 +430,40 @@ impl Ledger for DbLedger {
         })
     }
 
+    fn sent_size(&self, path: &str) -> futures::future::BoxFuture<'_, Result<Option<u64>, String>> {
+        let path = path.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sent_size(&self.job, &path)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn pending_count(&self, prefix: &str) -> futures::future::BoxFuture<'_, Result<u64, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_pending_count(&self.job, &prefix)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn add_deletes_any_suffix(
+        &self,
+        bases: &[String],
+        since_ms: i64,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        let bases = bases.to_vec();
+        Box::pin(async move {
+            self.db
+                .backup_add_deletes_any_suffix(&self.job, &bases, since_ms)
+                .await
+                .map_err(db_error)
+        })
+    }
+
     fn totals(&self, prefix: &str) -> futures::future::BoxFuture<'_, Result<(u64, u64), String>> {
         let prefix = prefix.to_owned();
         Box::pin(async move {
@@ -401,22 +515,69 @@ impl Ledger for DbLedger {
 struct AppSources {
     shared: Weak<Shared>,
     scratch: PathBuf,
+    health: HealthCache,
 }
 
-/// Why `dest` cannot be read, waiting at most [`SHARE_TIMEOUT`].
-async fn read_problem(dest: Destination) -> Option<String> {
-    match tokio::time::timeout(
-        SHARE_TIMEOUT,
-        tokio::task::spawn_blocking(move || dest.unavailable_reason()),
-    )
-    .await
-    {
-        Ok(Ok(problem)) => problem,
-        Ok(Err(_)) => Some("vérification interrompue".to_owned()),
-        Err(_) => Some(format!(
-            "pas de réponse du stockage en {} s",
-            SHARE_TIMEOUT.as_secs()
-        )),
+/// How long the state of a destination is kept.
+const HEALTH_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Health {
+    checked: Option<(Instant, Option<String>)>,
+    running: bool,
+}
+
+/// Whether the destinations can be read, checked at most every
+/// [`HEALTH_TTL`] and one check at a time each: a hung share holds one
+/// blocked thread, not one per segment.
+#[derive(Clone, Default)]
+struct HealthCache {
+    inner: Arc<std::sync::Mutex<HashMap<String, Health>>>,
+}
+
+impl HealthCache {
+    /// Why `dest` cannot be read now.
+    async fn problem(&self, dest: &Destination) -> Option<String> {
+        let d = dest.clone();
+        self.problem_with(&dest.id, move || d.unavailable_reason())
+            .await
+    }
+
+    /// Why destination `id` cannot be read, as `probe` (blocking) says.
+    async fn problem_with(
+        &self,
+        id: &str,
+        probe: impl FnOnce() -> Option<String> + Send + 'static,
+    ) -> Option<String> {
+        {
+            let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let h = map.entry(id.to_owned()).or_default();
+            match &h.checked {
+                Some((at, p)) if at.elapsed() < HEALTH_TTL || h.running => return p.clone(),
+                None if h.running => {
+                    return Some("vérification du stockage en cours".to_owned());
+                }
+                _ => h.running = true,
+            }
+        }
+        let inner = self.inner.clone();
+        let key = id.to_owned();
+        let check = tokio::task::spawn_blocking(move || {
+            let p = probe();
+            let mut map = inner.lock().unwrap_or_else(|e| e.into_inner());
+            let h = map.entry(key).or_default();
+            h.running = false;
+            h.checked = Some((Instant::now(), p.clone()));
+            p
+        });
+        match tokio::time::timeout(SHARE_TIMEOUT, check).await {
+            Ok(Ok(problem)) => problem,
+            Ok(Err(_)) => Some("vérification interrompue".to_owned()),
+            Err(_) => Some(format!(
+                "pas de réponse du stockage en {} s",
+                SHARE_TIMEOUT.as_secs()
+            )),
+        }
     }
 }
 
@@ -459,7 +620,7 @@ impl Sources for AppSources {
                 let problem = match problems.get(&dest.id) {
                     Some(p) => p.clone(),
                     None => {
-                        let p = read_problem(dest.clone()).await;
+                        let p = self.health.problem(&dest).await;
                         problems.insert(dest.id.clone(), p.clone());
                         p
                     }
@@ -520,6 +681,11 @@ impl Sources for AppSources {
             ));
         }
         roots
+    }
+
+    fn images_keep_days(&self, kind: &str) -> Option<u32> {
+        let shared = self.shared.upgrade()?;
+        (kind == "thumbnails").then(|| shared.general().motion.events_retention_days)
     }
 
     fn events_overlap(
@@ -598,13 +764,15 @@ async fn target_of(shared: &Shared, job: &BackupJob) -> Result<Arc<dyn Target>, 
 
 /// (Re)starts the enabled jobs.
 async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
-    shared.backup_jobs.stop_all();
+    shared.backup_jobs.stop_all().await;
     let settings = shared.backup_jobs.settings();
     let key = settings
         .master_key
         .as_deref()
         .and_then(|k| MasterKey::from_text(k).ok());
     let scratch = shared.data_dir.join("backup-tmp");
+    // One cache for every job: one check of a share at a time.
+    let health = HealthCache::default();
     let mut running = HashMap::new();
     for job in settings.jobs.iter().filter(|j| j.enabled) {
         let job_cancel = cancel.child_token();
@@ -615,6 +783,7 @@ async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
             started: Instant::now(),
             failed: None,
             alert: None,
+            alert_kind: None,
         };
         let Some(db) = shared.database.clone() else {
             entry.failed = Some("pas de base de données".to_owned());
@@ -629,6 +798,7 @@ async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
                     config: job.clone(),
                     key: key.clone(),
                     passphrase: settings.passphrase.clone(),
+                    installation: settings.installation.clone().unwrap_or_default(),
                 };
                 let ledger = Arc::new(DbLedger {
                     db,
@@ -637,9 +807,10 @@ async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
                 let sources = Arc::new(AppSources {
                     shared: Arc::downgrade(shared),
                     scratch: scratch.clone(),
+                    health: health.clone(),
                 });
                 match JobHandle::spawn(spec, target, ledger, sources, job_cancel) {
-                    Ok(h) => entry.handle = Some(h),
+                    Ok(h) => entry.handle = Some(Arc::new(h)),
                     Err(e) => entry.failed = Some(format!("démarrage impossible : {e}")),
                 }
             }
@@ -661,13 +832,13 @@ async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
 }
 
 /// Why a job is in alert now.
-fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<String> {
+fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<(AlertKind, String)> {
     if let Some(f) = &r.failed {
-        return Some(f.clone());
+        return Some((AlertKind::Failed, f.clone()));
     }
     let status = r.handle.as_ref()?.status().borrow().clone();
     if let Some(b) = status.deletes_blocked {
-        return Some(b);
+        return Some((AlertKind::Blocked, b));
     }
     let hours = i64::from(job.map_or(24, |j| j.alert_after_hours));
     let window_ms = hours * 3_600_000;
@@ -681,7 +852,10 @@ fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<String> {
             .last_error
             .map(|e| format!(" ({e})"))
             .unwrap_or_default();
-        format!("aucune sauvegarde réussie depuis {hours} h{why}")
+        (
+            AlertKind::Stale,
+            format!("aucune sauvegarde réussie depuis {hours} h{why}"),
+        )
     })
 }
 
@@ -697,14 +871,16 @@ fn check_alerts(shared: &Shared) {
             .unwrap_or_else(|e| e.into_inner());
         for (id, r) in running.iter_mut() {
             let alert = alert_of(r, jobs.iter().find(|j| &j.id == id));
-            if alert != r.alert {
-                r.alert.clone_from(&alert);
-                changed.push((id.clone(), r.name.clone(), alert));
+            let kind = alert.as_ref().map(|a| a.0);
+            r.alert = alert.map(|a| a.1);
+            if kind != r.alert_kind {
+                r.alert_kind = kind;
+                changed.push((id.clone(), r.name.clone(), r.alert.clone()));
             }
         }
     }
     if let Some(api) = shared.api.get() {
-        api.set_backup_problem(shared.backup_jobs.problem());
+        api.set_backup_problems(shared.backup_jobs.alerts());
     }
     for (job, name, problem) in changed {
         match &problem {
@@ -728,7 +904,7 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
         loop {
             tokio::select! {
                 () = cancel.cancelled() => {
-                    shared.backup_jobs.stop_all();
+                    shared.backup_jobs.stop_all().await;
                     return;
                 }
                 () = shared.backup_jobs.wake.notified() => break,
@@ -741,12 +917,17 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         }
                     }
                     Ok(NvrEvent::SegmentsDeleted { destination, paths }) => {
-                        let running = shared.backup_jobs.running.lock().unwrap_or_else(|e| e.into_inner());
-                        for h in running.values().filter_map(|r| r.handle.as_ref()) {
-                            h.retention_deleted(&destination, paths.clone());
+                        for h in shared.backup_jobs.handles() {
+                            h.retention_deleted(&destination, paths.clone()).await;
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Lagged(n)) => {
+                        warn!(missed = n, "backups: events missed, everything compared again");
+                        for h in shared.backup_jobs.handles() {
+                            h.missed_events();
+                        }
+                    }
+                    Ok(_) => {}
                     Err(RecvError::Closed) => return,
                 },
             }
@@ -811,6 +992,16 @@ async fn store(shared: &Shared, settings: BackupJobsConfig) -> Result<(), Contro
     Ok(())
 }
 
+/// A random identifier for this installation (hex).
+fn new_installation_id() -> Result<String, ControlError> {
+    use ring::rand::SecureRandom as _;
+    let mut b = [0u8; 12];
+    ring::rand::SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| ControlError::Internal("tirage aléatoire impossible".to_owned()))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
 /// Stores the name of the installation and the passphrase (kept when
 /// `passphrase` is `None` or empty); the master key is made the first
 /// time.
@@ -828,6 +1019,9 @@ pub(super) async fn set_settings(
             )));
         }
         settings.passphrase = Some(p);
+    }
+    if settings.installation.is_none() {
+        settings.installation = Some(new_installation_id()?);
     }
     if settings.master_key.is_none() && settings.passphrase.is_some() {
         let key = MasterKey::generate().map_err(|e| ControlError::Internal(e.to_string()))?;
@@ -889,6 +1083,8 @@ pub(super) async fn delete_job(shared: &Shared, id: &str) -> Result<(), ControlE
             "aucune sauvegarde « {id} »"
         )));
     }
+    // Stopped, so that nothing is written in its ledger after it is forgotten.
+    shared.backup_jobs.stop_all().await;
     store(shared, settings).await?;
     if let Some(db) = &shared.database
         && let Err(e) = db.backup_forget_job(id).await
@@ -922,7 +1118,8 @@ pub(super) async fn test_job(shared: &Shared, id: &str) -> Result<String, Contro
     let target = target_of(shared, job)
         .await
         .map_err(ControlError::Invalid)?;
-    let probe = format!("{}/.rustnvr-probe", settings.origin);
+    // In a folder of its own: listing it is quick whatever the backup holds.
+    let probe = format!("{}/.probe/rustnvr-probe", settings.origin);
     let attempt = async {
         target
             .put(
@@ -1206,6 +1403,45 @@ mod tests {
             "S3 b/nvr (user:pw@s3.example.net)".replace("user:pw@", ""),
             "{label}"
         );
+    }
+
+    #[tokio::test]
+    async fn health_is_checked_once_at_a_time_and_cached() {
+        let cache = HealthCache::default();
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let slow = {
+            let probes = probes.clone();
+            move || {
+                probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                None
+            }
+        };
+        let first = {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.problem_with("nas", slow).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // While the first check runs, no second one.
+        let counted = probes.clone();
+        let during = cache
+            .problem_with("nas", move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                None
+            })
+            .await;
+        assert!(during.is_some(), "a check is running");
+        assert_eq!(first.await.expect("join"), None);
+        // Then cached.
+        let counted = probes.clone();
+        let after = cache
+            .problem_with("nas", move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some("non monté".to_owned())
+            })
+            .await;
+        assert_eq!(after, None);
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

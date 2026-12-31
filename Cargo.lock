@@ -4031,6 +4031,7 @@ dependencies = [
 name = "rustnvr-mqtt"
 version = "2026.12.305"
 dependencies = [
+ "jiff",
  "rumqttc",
  "rustls",
  "rustls-native-certs",

@@ -121,8 +121,8 @@ export interface SystemInfo {
   restart_needed: boolean
   /** A configuration backup was restored: restart the server to use it. */
   config_restored?: boolean
-  /** A backup job is in alert (Settings → Backup). */
-  backup_problem?: boolean
+  /** Backup jobs in alert (Settings → Backup): name, why. */
+  backup_problems?: StorageProblem[]
   /** A newer version was published on the watched repository. */
   update_available: string | null
   /** Graphics cards of the machine (Linux). */
@@ -1219,7 +1219,7 @@ export interface ProtectedRange {
 export type WebhookKind = 'json' | 'discord' | 'ntfy' | 'telegram'
 
 /** What a webhook is called for. */
-export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description'
+export type WebhookEvent = 'motion' | 'objects' | 'end' | 'crossing' | 'storage' | 'backup' | 'camera' | 'recording' | 'ai' | 'clip' | 'timelapse' | 'description'
 
 /** The message chosen for one kind of call (Discord, ntfy, Telegram); absent fields keep the default. */
 export interface WebhookMessage {

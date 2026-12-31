@@ -144,13 +144,16 @@ pub async fn send_file(
 ) -> Result<SendOutcome, TargetError> {
     let bytes = tokio::fs::metadata(local)
         .await
-        .map_err(|e| TargetError::other(format!("{} : {e}", local.display())))?
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                TargetError::not_found(&local.display().to_string())
+            } else {
+                TargetError::other(format!("{} : {e}", local.display()))
+            }
+        })?
         .len();
-    let known = ledger
-        .sent_under(remote)
-        .await
-        .map_err(TargetError::other)?;
-    if known.get(remote) == Some(&bytes) {
+    let known = ledger.sent_size(remote).await.map_err(TargetError::other)?;
+    if known == Some(bytes) {
         return Ok(SendOutcome::AlreadyThere);
     }
     target
@@ -292,11 +295,10 @@ mod tests {
         let ledger = MemoryLedger::default();
         let worker = Worker::spawn("test", Arc::new(RateLimit::new(None))).expect("worker");
         let gone = dir.path().join("gone.mp4");
-        assert!(
-            send_file(&t, &ledger, &worker, &gone, "m/g.mp4", &plain(), None)
-                .await
-                .is_err()
-        );
+        let err = send_file(&t, &ledger, &worker, &gone, "m/g.mp4", &plain(), None)
+            .await
+            .expect_err("gone");
+        assert_eq!(err.kind, crate::TargetErrorKind::NotFound);
         assert!(t.list("").await.expect("list").is_empty());
     }
 }

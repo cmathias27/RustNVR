@@ -812,6 +812,7 @@ fn kind_name(kind: WebhookEvent) -> &'static str {
         WebhookEvent::End => "end",
         WebhookEvent::Crossing => "crossing",
         WebhookEvent::Storage => "storage",
+        WebhookEvent::Backup => "backup",
         WebhookEvent::Camera => "camera",
         WebhookEvent::Recording => "recording",
         WebhookEvent::Ai => "ai",
@@ -1205,8 +1206,7 @@ fn backup_body(job: &str, name: &str, problem: Option<&str>, at_ms: i64) -> Valu
     })
 }
 
-/// Variables of a backup alert (the same names as for a destination, so
-/// that a message written for the storage fits).
+/// Variables of a backup alert.
 fn backup_vars(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Vars {
     let etat = if problem.is_some() {
         "notifications.backupFailed"
@@ -1214,7 +1214,7 @@ fn backup_vars(w: &Words, name: &str, problem: Option<&str>, at_ms: i64) -> Vars
         "notifications.backupBack"
     };
     let mut vars = vec![
-        ("stockage", name.to_owned()),
+        ("sauvegarde", name.to_owned()),
         ("etat", w.get(etat)),
         ("erreur", problem.unwrap_or_default().to_owned()),
     ];
@@ -2191,17 +2191,16 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                 }
                 continue;
             }
-            // Backups in alert go with the storage messages.
             NvrEvent::BackupState { job, name, problem } => {
                 let at_ms = jiff::Timestamp::now().as_millisecond();
                 for hook in hooks
                     .iter()
-                    .filter(|h| h.enabled && h.events.contains(&WebhookEvent::Storage))
+                    .filter(|h| h.enabled && h.events.contains(&WebhookEvent::Backup))
                 {
                     let body = if gets_messages(hook) {
                         message(
                             hook,
-                            WebhookEvent::Storage,
+                            WebhookEvent::Backup,
                             backup_discord(&w, &name, problem.as_deref(), at_ms),
                             None,
                             &backup_vars(&w, &name, problem.as_deref(), at_ms),

@@ -1,8 +1,8 @@
 //! Files of a backup: optionally compressed (zstd), optionally encrypted in
 //! chunks (ChaCha20-Poly1305).
 //!
-//! Encrypted layout: a 24-byte header ([`MAGIC`], flags, a random 7-byte
-//! nonce prefix), then chunks of at most [`CHUNK`] plain bytes, each
+//! Encrypted layout: a 56-byte header ([`MAGIC`], flags, a random 32-byte
+//! salt, a random 7-byte nonce prefix), then chunks of at most [`CHUNK`] plain bytes, each
 //! followed by its 16-byte tag. The nonce of a chunk is the prefix, the
 //! chunk number (u32 big-endian) and 1 for the last chunk, 0 otherwise; the
 //! header is the associated data of every chunk. The last chunk is always
@@ -20,7 +20,11 @@ pub const MAGIC: &[u8; 16] = b"RUSTNVR-BLOB1\n\0\0";
 pub const CHUNK: usize = 64 * 1024;
 const TAG: usize = 16;
 const PREFIX: usize = 7;
-const HEADER: usize = MAGIC.len() + 1 + PREFIX;
+/// Random per file: the key of each file is derived from the master key
+/// and it (HKDF-SHA256), so nonces never repeat under one key.
+const SALT: usize = 32;
+const HEADER: usize = MAGIC.len() + 1 + SALT + PREFIX;
+const KDF_INFO: &[u8] = b"rustnvr-blob-key";
 /// Flag: the encrypted bytes are zstd.
 const FLAG_ZSTD: u8 = 1;
 /// zstd level: fast, already most of the gain on text.
@@ -85,10 +89,14 @@ impl Encoding {
     }
 }
 
-fn aead(key: &MasterKey) -> Result<LessSafeKey, BlobError> {
-    let unbound =
-        UnboundKey::new(&CHACHA20_POLY1305, key.bytes()).map_err(|_| BlobError::Crypto)?;
-    Ok(LessSafeKey::new(unbound))
+/// The key of one file: HKDF-SHA256 of the master key with the salt of
+/// the file.
+fn aead(key: &MasterKey, salt: &[u8]) -> Result<LessSafeKey, BlobError> {
+    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, salt).extract(key.bytes());
+    let okm = prk
+        .expand(&[KDF_INFO], &CHACHA20_POLY1305)
+        .map_err(|_| BlobError::Crypto)?;
+    Ok(LessSafeKey::new(UnboundKey::from(okm)))
 }
 
 fn nonce(prefix: &[u8; PREFIX], counter: u32, last: bool) -> Nonce {
@@ -111,18 +119,20 @@ struct Sealer<W: Write> {
 
 impl<W: Write> Sealer<W> {
     fn new(mut inner: W, key: &MasterKey, zstd: bool) -> Result<Self, BlobError> {
+        let rng = SystemRandom::new();
         let mut prefix = [0u8; PREFIX];
-        SystemRandom::new()
-            .fill(&mut prefix)
-            .map_err(|_| BlobError::Crypto)?;
+        let mut salt = [0u8; SALT];
+        rng.fill(&mut prefix).map_err(|_| BlobError::Crypto)?;
+        rng.fill(&mut salt).map_err(|_| BlobError::Crypto)?;
         let mut header = [0u8; HEADER];
         header[..MAGIC.len()].copy_from_slice(MAGIC);
         header[MAGIC.len()] = if zstd { FLAG_ZSTD } else { 0 };
-        header[MAGIC.len() + 1..].copy_from_slice(&prefix);
+        header[MAGIC.len() + 1..MAGIC.len() + 1 + SALT].copy_from_slice(&salt);
+        header[MAGIC.len() + 1 + SALT..].copy_from_slice(&prefix);
         inner.write_all(&header)?;
         Ok(Self {
             inner,
-            key: aead(key)?,
+            key: aead(key, &salt)?,
             header,
             prefix,
             counter: 0,
@@ -318,9 +328,10 @@ pub fn decode<R: Read, W: Write>(input: R, output: W, enc: &Encoding) -> Result<
         return Err(BlobError::NotABlob);
     }
     let zstd = header[MAGIC.len()] & FLAG_ZSTD != 0;
+    let salt = &header[MAGIC.len() + 1..MAGIC.len() + 1 + SALT];
     let mut prefix = [0u8; PREFIX];
-    prefix.copy_from_slice(&header[MAGIC.len() + 1..]);
-    let aead = aead(key)?;
+    prefix.copy_from_slice(&header[MAGIC.len() + 1 + SALT..]);
+    let aead = aead(key, salt)?;
     let mut plain: Box<dyn Write + '_> = if zstd {
         Box::new(zstd::stream::write::Decoder::new(&mut out).map_err(zstd_damaged)?)
     } else {
@@ -423,7 +434,7 @@ mod tests {
         let blob = encode(&sample(100_000), enc);
         let cut = &blob[..blob.len() - (100_000 - 65_536) - 16];
         assert!(matches!(decoded(cut, enc), Err(BlobError::Damaged)));
-        let header_only = &blob[..24];
+        let header_only = &blob[..HEADER];
         assert!(matches!(decoded(header_only, enc), Err(BlobError::Damaged)));
     }
 
@@ -451,6 +462,19 @@ mod tests {
     fn not_a_blob() {
         let enc = &encodings()[2];
         assert!(matches!(decoded(b"hello", enc), Err(BlobError::NotABlob)));
+    }
+
+    #[test]
+    fn every_file_has_its_own_salt() {
+        let enc = &encodings()[2];
+        let a = encode(b"", enc);
+        let b = encode(b"", enc);
+        assert_eq!(
+            a.len(),
+            56 + 16,
+            "header with a 32-byte salt, one empty last chunk"
+        );
+        assert_ne!(a[17..49], b[17..49]);
     }
 
     #[test]

@@ -515,6 +515,34 @@ pub(crate) fn nvr_configs(
             .to_string(),
         ),
         (
+            config_topic(prefix, "sensor", client_id, "last_backup"),
+            json!({
+                "name": n.get("homeAssistant.lastBackup"),
+                "unique_id": format!("{node}_last_backup"),
+                "object_id": format!("{node}_last_backup"),
+                "device_class": "timestamp",
+                "icon": "mdi:backup-restore",
+                "state_topic": topics.system("last_backup"),
+                "device": nvr_device(client_id),
+                "availability": availability,
+            })
+            .to_string(),
+        ),
+        (
+            config_topic(prefix, "button", client_id, "backup_now"),
+            json!({
+                "name": n.get("homeAssistant.backupNow"),
+                "unique_id": format!("{node}_backup_now"),
+                "object_id": format!("{node}_backup_now"),
+                "icon": "mdi:cloud-upload",
+                "command_topic": topics.system("backup/run"),
+                "payload_press": "PRESS",
+                "device": nvr_device(client_id),
+                "availability": availability,
+            })
+            .to_string(),
+        ),
+        (
             config_topic(prefix, "sensor", client_id, "disk_used_percent"),
             json!({
                 "name": n.get("homeAssistant.diskUsed"),

@@ -246,8 +246,8 @@ pub struct ApiState {
     storage_problems: RwLock<Vec<(String, String)>>,
     /// A configuration backup was restored since startup.
     config_restored: std::sync::atomic::AtomicBool,
-    /// A backup job is in alert.
-    backup_problem: std::sync::atomic::AtomicBool,
+    /// Backup jobs in alert: name, why.
+    backup_problems: RwLock<Vec<(String, String)>>,
     /// `storage.default_destination`.
     default_destination: RwLock<String>,
     /// H.264 conversions on the graphics card: state shown, card in use.
@@ -334,7 +334,7 @@ impl ApiState {
             low_space: RwLock::new(Vec::new()),
             storage_problems: RwLock::new(Vec::new()),
             config_restored: std::sync::atomic::AtomicBool::new(false),
-            backup_problem: std::sync::atomic::AtomicBool::new(false),
+            backup_problems: RwLock::new(Vec::new()),
             default_destination: RwLock::new(LOCAL_DESTINATION.to_owned()),
             hw: RwLock::new((crate::dto::HwAccelDto::default(), None)),
             hw_cards: Mutex::new(Vec::new()),
@@ -736,9 +736,13 @@ impl ApiState {
         self.low_space_percent.load(Ordering::Relaxed)
     }
 
-    /// Records whether a backup job is in alert (banner of the interface).
-    pub fn set_backup_problem(&self, problem: bool) {
-        self.backup_problem.store(problem, Ordering::Relaxed);
+    /// Records the backup jobs in alert: name, why (banner and
+    /// notifications of the interface).
+    pub fn set_backup_problems(&self, problems: Vec<(String, String)>) {
+        *self
+            .backup_problems
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = problems;
     }
 
     /// Records that a configuration backup was restored: the server must be
@@ -907,7 +911,16 @@ impl ApiState {
                 .collect(),
             restart_needed: self.exe.as_ref().is_some_and(ExeIdentity::replaced),
             config_restored: self.config_restored.load(Ordering::Relaxed),
-            backup_problem: self.backup_problem.load(Ordering::Relaxed),
+            backup_problems: self
+                .backup_problems
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(name, problem)| crate::dto::StorageProblemDto {
+                    name: name.clone(),
+                    problem: problem.clone(),
+                })
+                .collect(),
             update_available: {
                 let u = self.updates.read().unwrap_or_else(|e| e.into_inner());
                 u.latest.clone().filter(|_| u.available)

@@ -14,6 +14,17 @@ pub trait Ledger: Send + Sync {
         start_ms: Option<i64>,
         sent_ms: i64,
     ) -> BoxFuture<'_, Result<(), String>>;
+    /// Size of the local file sent as `path`, if it was.
+    fn sent_size(&self, path: &str) -> BoxFuture<'_, Result<Option<u64>, String>>;
+    /// Deletions still to make under `prefix`.
+    fn pending_count(&self, prefix: &str) -> BoxFuture<'_, Result<u64, String>>;
+    /// Deletions to make of the files sent as one of `bases` with any
+    /// suffix of an encoding (`""`, `.zst`, `.rnvr`, `.zst.rnvr`).
+    fn add_deletes_any_suffix(
+        &self,
+        bases: &[String],
+        since_ms: i64,
+    ) -> BoxFuture<'_, Result<(), String>>;
     /// Paths sent under `prefix`, with the size of their local file.
     fn sent_under(&self, prefix: &str) -> BoxFuture<'_, Result<HashMap<String, u64>, String>>;
     /// Paths under `prefix` whose `start_ms` is before `before_ms`, oldest first.
@@ -84,6 +95,36 @@ impl Ledger for MemoryLedger {
         self.files()
             .insert(path.to_owned(), (bytes, start_ms, sent_ms));
         ready(Ok(()))
+    }
+
+    fn sent_size(&self, path: &str) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        let size = self.files().get(path).map(|v| v.0);
+        ready(Ok(size))
+    }
+
+    fn pending_count(&self, prefix: &str) -> BoxFuture<'_, Result<u64, String>> {
+        let n = self
+            .deletes()
+            .keys()
+            .filter(|p| p.starts_with(prefix))
+            .count();
+        ready(Ok(n as u64))
+    }
+
+    fn add_deletes_any_suffix(
+        &self,
+        bases: &[String],
+        since_ms: i64,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let paths: Vec<String> = bases
+            .iter()
+            .flat_map(|b| {
+                crate::engine::paths::SUFFIXES
+                    .iter()
+                    .map(move |s| format!("{b}{s}"))
+            })
+            .collect();
+        self.add_deletes(&paths, since_ms)
     }
 
     fn sent_under(&self, prefix: &str) -> BoxFuture<'_, Result<HashMap<String, u64>, String>> {

@@ -12,6 +12,8 @@ pub struct GroupCount {
     /// Sent in the last seven days: the normal flow, that the retention
     /// deletes as much of.
     pub recent: u64,
+    /// Deletions waiting in the group (all of them, not one batch).
+    pub pending: u64,
 }
 
 /// Days of sends counted as the normal flow.
@@ -39,10 +41,10 @@ pub fn group_of(origin: &str, path: &str) -> Option<String> {
 /// - `follow`: they come from the retention of the server; those of a
 ///   camera whose source is not `healthy` (missing, not mounted, empty)
 ///   wait — a dead or unmounted disk never empties a backup.
-/// - In a group, more than the tenth of its files or than the files sent to
-///   it in the last week at once is refused (`Err`, French, for the
-///   interface) unless `confirmed`: a retention lowered by mistake, a clock
-///   gone wrong.
+/// - In a group, more deletions waiting (all of them, not only this batch)
+///   than the tenth of its files or than two days of what is sent to it is
+///   refused (`Err`, French, for the interface) unless `confirmed`: a
+///   retention lowered by mistake, a clock gone wrong.
 pub fn allowed_deletes(
     origin: &str,
     pending: &[String],
@@ -72,7 +74,11 @@ pub fn allowed_deletes(
     let mut blocked = Vec::new();
     for (group, n) in per_group {
         let c = counts.get(&group).copied().unwrap_or_default();
-        let limit = c.remote.div_ceil(10).max(c.recent);
+        let n = n.max(c.pending);
+        let limit = c
+            .remote
+            .div_ceil(10)
+            .max(c.recent * 2 / RECENT_DAYS.unsigned_abs());
         if n > limit {
             let label = group
                 .trim_end_matches('/')
@@ -104,7 +110,11 @@ mod tests {
     fn counts(cam: &str, remote: u64, recent: u64) -> HashMap<String, GroupCount> {
         HashMap::from([(
             format!("maison/videos/{cam}/"),
-            GroupCount { remote, recent },
+            GroupCount {
+                remote,
+                recent,
+                pending: 0,
+            },
         )])
     }
 
@@ -177,7 +187,7 @@ mod tests {
             allowed_deletes(
                 "maison",
                 &pending,
-                &counts("a", 20, 5),
+                &counts("a", 20, 18),
                 &healthy,
                 true,
                 false
@@ -198,6 +208,16 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_wave_counts_not_the_batch() {
+        let batch: Vec<String> = (0..3).map(|n| v("a", n)).collect();
+        let healthy = HashMap::from([("a".to_owned(), true)]);
+        let mut c = counts("a", 40, 0);
+        assert!(allowed_deletes("maison", &batch, &c, &healthy, true, false).is_ok());
+        c.get_mut("maison/videos/a/").expect("group").pending = 9;
+        assert!(allowed_deletes("maison", &batch, &c, &healthy, true, false).is_err());
+    }
+
+    #[test]
     fn other_groups_use_the_count_rule() {
         let pending: Vec<String> = (0..3)
             .map(|n| format!("maison/images/thumbnails/a/{n}.jpg"))
@@ -207,6 +227,7 @@ mod tests {
             GroupCount {
                 remote: 10,
                 recent: 0,
+                pending: 0,
             },
         )]);
         assert!(allowed_deletes("maison", &pending, &c, &HashMap::new(), true, false).is_err());
@@ -215,6 +236,7 @@ mod tests {
             GroupCount {
                 remote: 100,
                 recent: 0,
+                pending: 0,
             },
         )]);
         assert_eq!(

@@ -33,6 +33,11 @@ pub trait Sources: Send + Sync {
     fn database_snapshot(&self, to: PathBuf) -> BoxFuture<'_, Result<(), String>>;
     /// Folders of pictures: `("thumbnails", <dir>)`, `("timelapses", <dir>)`.
     fn image_roots(&self) -> Vec<(String, PathBuf)>;
+    /// Days the server keeps the pictures of `kind` (`thumbnails`: the
+    /// retention of the events), followed by a job that follows the server.
+    fn images_keep_days(&self, _kind: &str) -> Option<u32> {
+        None
+    }
     /// Whether an event of `camera` overlaps `[start_ms, end_ms)`.
     fn events_overlap(&self, camera: &str, start_ms: i64, end_ms: i64) -> BoxFuture<'_, bool>;
     /// A folder for temporary files (database copies).

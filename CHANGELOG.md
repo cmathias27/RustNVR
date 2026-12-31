@@ -21,8 +21,11 @@ précautions) sont sur la page de chaque
   longtemps (N jours, tout). Un disque mort ou non monté ne vide jamais une
   sauvegarde, et trop de suppressions d'un coup attendent une confirmation.
   Indicateur de la règle 3-2-1, feuille de secours imprimable (clé de
-  secours), alerte (bandeau, webhooks « stockage », entité Home Assistant
-  « Sauvegarde en alerte ») quand une sauvegarde ne réussit plus.
+  secours), alerte quand une sauvegarde ne réussit plus : bandeau et
+  notifications de l'interface, nouveau type d'appel « Sauvegarde en
+  alerte » des webhooks (Discord, ntfy, Telegram, JSON), et dans Home
+  Assistant les entités « Sauvegarde en alerte », « Dernière sauvegarde »
+  et le bouton « Sauvegarder maintenant ».
 - La sauvegarde automatique de la configuration devient une tâche de
   sauvegarde, avec ses réglages, son dossier et ses fichiers.
 

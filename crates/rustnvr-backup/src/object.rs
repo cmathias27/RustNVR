@@ -128,7 +128,7 @@ impl ObjectTarget {
                         break;
                     }
                 }
-                Some(Err(e)) => return Err(TargetError::other(format!("lecture : {e}"))),
+                Some(Err(e)) => return Err(crate::folder::body_error(&e)),
                 None => {
                     self.store
                         .put(&location, PutPayload::from(first.freeze()))
@@ -158,7 +158,7 @@ impl ObjectTarget {
                 }
                 Some(Err(e)) => {
                     let _ = writer.abort().await;
-                    return Err(TargetError::other(format!("lecture : {e}")));
+                    return Err(crate::folder::body_error(&e));
                 }
                 None => break,
             }

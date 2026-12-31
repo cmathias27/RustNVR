@@ -267,7 +267,7 @@ détection de mouvement est possible (base de données et FFmpeg).
   "service_memory_limit_bytes": null, "service_scope": "container",
   "cameras_total": 4, "cameras_enabled": 3, "cameras_online": 2, "low_space": [],
   "storage_problems": [{ "name": "NAS", "problem": "/nas est sur le disque système : le partage réseau n'est pas monté" }],
-  "restart_needed": false, "config_restored": false, "backup_problem": false,
+  "restart_needed": false, "config_restored": false, "backup_problems": [],
   "gpus": [{ "id": "card0", "name": "Intel Alder Lake-N [UHD Graphics]", "vendor": "intel",
              "driver": "i915", "device": "/dev/dri/renderD128", "status": "usable",
              "busy_percent": 12.5 }],
@@ -1440,7 +1440,7 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   détections sont appelées (`motion`, `objects`, `end`, `crossing`), même
   forme que le `schedule` d'une caméra (voir `/cameras/{id}/motion`). Un
   événement suit la plage de son heure de début (envoyé en entier ou pas du
-  tout) ; `storage`, `camera` et `recording` passent toujours.
+  tout) ; `storage`, `backup`, `camera` et `recording` passent toujours.
 - `cameras` vide : toutes ; `objects` vide : tous les événements. Avec des
   objets, les appels `motion` sont sautés, `objects` / `end` n'ont lieu que
   si l'un de ces objets a été reconnu, et `crossing` seulement pour un passage
@@ -1453,6 +1453,11 @@ vaut `•••` et `kind` est toujours donné. Écrits dans `webhooks.ui.toml` 
   "problem", "at_ms" }, "rustnvr" }`. Discord : « Personne · Portail ·
   Jardin » (ou « Passage · … ») avec le sens et le compte du jour ;
   « Stockage dégradé · NAS » avec la raison, puis « Stockage rétabli · NAS ».
+  D'une sauvegarde (`backup`, voir `/backups`) : `{ "type": "backup",
+  "backup": { "job", "name", "ok", "problem", "at_ms" }, "rustnvr" }` ;
+  Discord : « Sauvegarde en alerte · NAS » avec la raison, puis
+  « Sauvegarde rétablie · NAS » (variables des messages : `{sauvegarde}`,
+  `{etat}`, `{erreur}`, `{heure}`, `{date}`).
   D'une caméra : `{ "type": "camera", "camera", "camera_name",
   "camera_state": { "online", "at_ms", "offline_ms", "error" }, "rustnvr" }`
   (`offline_ms` : durée sans image ; `error` : dernière erreur de connexion,
@@ -1613,9 +1618,10 @@ compressé.
   `max_kbps` ; `config_every_days` (absent : à chaque changement).
   `status` : `null` pour une tâche désactivée. `alert` : pourquoi elle est
   en alerte (aucune réussite depuis `alert_after_hours`, suppressions
-  bloquées, démarrage impossible) ; aussi `GET /system` → `backup_problem`,
-  MQTT `<p>/backup_problem`, et un message aux webhooks abonnés à
-  `storage`. `unbackable` : caméras qui n'enregistrent que vers une file
+  bloquées, démarrage impossible) ; aussi `GET /system` →
+  `backup_problems: [{ "name", "problem" }]` (bandeau et notifications de
+  l'interface), MQTT `<p>/backup_problem` et `<p>/last_backup`, et un
+  message aux webhooks abonnés à `backup`. `unbackable` : caméras qui n'enregistrent que vers une file
   d'envoi S3/SFTP. `rule_321` : `copies` = 1 + tâches activées avec les
   vidéos ; `media` = supports distincts (disque des enregistrements, chaque
   partage, chaque prestataire) ; `offsite` : une tâche S3.

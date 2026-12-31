@@ -137,8 +137,8 @@ pub struct SystemDto {
     pub restart_needed: bool,
     /// A configuration backup was restored: restart the server to use it.
     pub config_restored: bool,
-    /// A backup job is in alert (Paramètres → Sauvegarde).
-    pub backup_problem: bool,
+    /// Backup jobs in alert (Paramètres → Sauvegarde): name, why.
+    pub backup_problems: Vec<StorageProblemDto>,
     /// A newer version was published on the watched repository.
     pub update_available: Option<String>,
     /// Graphics cards of the machine (Linux), and whether RustNVR may use them.

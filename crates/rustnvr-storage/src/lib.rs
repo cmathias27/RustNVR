@@ -1906,7 +1906,7 @@ impl Database {
         prefix: &str,
     ) -> Result<HashMap<String, u64>, DbError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT path, bytes FROM backup_files WHERE job = ? AND substr(path, 1, length(?2)) = ?2",
+            "SELECT path, bytes FROM backup_files WHERE job = ? AND path >= ?2 AND path < ?2 || char(1114111)",
         )
         .bind(job)
         .bind(prefix)
@@ -1927,7 +1927,7 @@ impl Database {
         before_ms: i64,
     ) -> Result<Vec<String>, DbError> {
         Ok(sqlx::query_scalar(
-            "SELECT path FROM backup_files WHERE job = ?1 AND substr(path, 1, length(?2)) = ?2 \
+            "SELECT path FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
              AND start_ms IS NOT NULL AND start_ms < ?3 ORDER BY start_ms, path",
         )
         .bind(job)
@@ -1945,7 +1945,7 @@ impl Database {
         limit: u32,
     ) -> Result<Vec<(String, u64)>, DbError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT path, bytes FROM backup_files WHERE job = ?1 AND substr(path, 1, length(?2)) = ?2 \
+            "SELECT path, bytes FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
              ORDER BY start_ms IS NULL, start_ms, sent_ms, path LIMIT ?3",
         )
         .bind(job)
@@ -1959,6 +1959,56 @@ impl Database {
             .collect())
     }
 
+    /// Size of the local file `job` sent as `path`, if it did.
+    pub async fn backup_sent_size(&self, job: &str, path: &str) -> Result<Option<u64>, DbError> {
+        let bytes: Option<i64> =
+            sqlx::query_scalar("SELECT bytes FROM backup_files WHERE job = ? AND path = ?")
+                .bind(job)
+                .bind(path)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(bytes.map(|b| u64::try_from(b).unwrap_or(0)))
+    }
+
+    /// Deletions `job` still has to make under `prefix`.
+    pub async fn backup_pending_count(&self, job: &str, prefix: &str) -> Result<u64, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM backup_pending_deletes WHERE job = ?1 \
+             AND path >= ?2 AND path < ?2 || char(1114111)",
+        )
+        .bind(job)
+        .bind(prefix)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Deletions `job` has to make of the files it sent as one of `bases`
+    /// with any suffix of an encoding (`""`, `.zst`, `.rnvr`,
+    /// `.zst.rnvr`): one statement per file.
+    pub async fn backup_add_deletes_any_suffix(
+        &self,
+        job: &str,
+        bases: &[String],
+        since_ms: i64,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for base in bases {
+            sqlx::query(
+                "INSERT OR IGNORE INTO backup_pending_deletes (job, path, since_ms) \
+                 SELECT job, path, ?3 FROM backup_files WHERE job = ?1 \
+                 AND path IN (?2, ?2 || '.zst', ?2 || '.rnvr', ?2 || '.zst.rnvr')",
+            )
+            .bind(job)
+            .bind(base)
+            .bind(since_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Files sent by `job` under `prefix` since `since_ms`.
     pub async fn backup_sent_since(
         &self,
@@ -1968,7 +2018,7 @@ impl Database {
     ) -> Result<u64, DbError> {
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM backup_files WHERE job = ?1 \
-             AND substr(path, 1, length(?2)) = ?2 AND sent_ms >= ?3",
+             AND path >= ?2 AND path < ?2 || char(1114111) AND sent_ms >= ?3",
         )
         .bind(job)
         .bind(prefix)
@@ -1982,7 +2032,7 @@ impl Database {
     pub async fn backup_totals(&self, job: &str, prefix: &str) -> Result<(u64, u64), DbError> {
         let (n, bytes): (i64, Option<i64>) = sqlx::query_as(
             "SELECT count(*), sum(bytes) FROM backup_files WHERE job = ?1 \
-             AND substr(path, 1, length(?2)) = ?2",
+             AND path >= ?2 AND path < ?2 || char(1114111)",
         )
         .bind(job)
         .bind(prefix)
@@ -2173,6 +2223,57 @@ mod tests {
         db.backup_forget_job("nas").await.expect("forget");
         assert_eq!(db.backup_totals("nas", "").await.expect("totals"), (0, 0));
         assert_eq!(db.backup_totals("s3", "").await.expect("totals"), (1, 10));
+    }
+
+    #[tokio::test]
+    async fn backup_exact_and_suffix_lookups() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        db.backup_mark_sent("j", "m/videos/a/d/1.mp4.rnvr", 7, Some(1), 1)
+            .await
+            .expect("mark");
+        db.backup_mark_sent("j", "m/videos/a/d/2.mp4", 8, Some(2), 1)
+            .await
+            .expect("mark");
+        assert_eq!(
+            db.backup_sent_size("j", "m/videos/a/d/1.mp4.rnvr")
+                .await
+                .expect("size"),
+            Some(7)
+        );
+        assert_eq!(
+            db.backup_sent_size("j", "m/videos/a/d/1.mp4")
+                .await
+                .expect("size"),
+            None
+        );
+        db.backup_add_deletes_any_suffix(
+            "j",
+            &[
+                "m/videos/a/d/1.mp4".to_owned(),
+                "m/videos/a/d/2.mp4".to_owned(),
+                "m/videos/a/d/3.mp4".to_owned(),
+            ],
+            5,
+        )
+        .await
+        .expect("add");
+        assert_eq!(
+            db.backup_pending_count("j", "m/videos/a/")
+                .await
+                .expect("count"),
+            2
+        );
+        assert_eq!(
+            db.backup_pending_count("j", "m/videos/b/")
+                .await
+                .expect("count"),
+            0
+        );
+        assert_eq!(
+            db.backup_pending_count("autre", "").await.expect("count"),
+            0
+        );
     }
 
     #[tokio::test]

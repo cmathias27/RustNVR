@@ -2,8 +2,8 @@
 
 use super::guard::{GroupCount, RECENT_DAYS, allowed_deletes, group_of};
 use super::paths::{
-    MANIFEST, SUFFIXES, config_path, database_path, image_path, segment_start_ms, video_path,
-    with_origin,
+    MANIFEST, config_path, database_path, image_path, parse_video_path, segment_start_ms,
+    video_path, with_origin,
 };
 use super::plan::{in_window, next_window_start, window_start};
 use super::rate::RateLimit;
@@ -34,7 +34,7 @@ const FULL_EVERY: Duration = Duration::from_secs(86_400);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const MAX_RETRY: Duration = Duration::from_secs(1_800);
 /// Deletions made by one pass at most.
-const DELETES_PER_PASS: u32 = 5_000;
+const DELETES_PER_PASS: u32 = if cfg!(test) { 3 } else { 5_000 };
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 /// Names of the automatic backups of the configuration made before the
@@ -55,23 +55,29 @@ pub struct JobSpec {
     pub key: Option<MasterKey>,
     /// The passphrase, to wrap the key in the manifest.
     pub passphrase: Option<String>,
+    /// Random identifier of this installation: two RustNVR never write
+    /// under the same origin.
+    pub installation: String,
 }
 
 enum Command {
     RunNow,
     Confirm,
-    Deleted {
-        destination: String,
-        paths: Vec<PathBuf>,
-    },
 }
 
 /// A running job.
 pub struct JobHandle {
+    cancel: CancellationToken,
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     segments: mpsc::Sender<(String, PathBuf)>,
     commands: mpsc::Sender<Command>,
     missed: Arc<AtomicBool>,
     status: watch::Receiver<JobStatus>,
+    /// Follows the retention of the server (deletions recorded at once).
+    follows: bool,
+    origin: String,
+    ledger: Arc<dyn Ledger>,
+    sources: Arc<dyn Sources>,
 }
 
 /// What a manifest holds.
@@ -82,7 +88,17 @@ struct Manifest {
     rustnvr: String,
     created_ms: i64,
     key: Option<WrappedKey>,
+    /// The installation writing under this origin.
+    #[serde(default)]
+    installation: Option<String>,
+    /// Keys the files written before were encrypted with (the key of an
+    /// installation set up again), newest first.
+    #[serde(default)]
+    previous_keys: Vec<WrappedKey>,
 }
+
+/// Previous keys kept in a manifest at most.
+const PREVIOUS_KEYS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -128,46 +144,84 @@ struct LocalSegment {
     bytes: u64,
 }
 
-/// Days of `<root>/<camera>`, newest first, each with its segments, newest
-/// first. Blocking.
-fn local_days(dir: &Path) -> Vec<(String, Vec<LocalSegment>)> {
+/// Day folders of `<root>/<camera>` (names, dot folders left out). Blocking.
+fn local_day_names(dir: &Path) -> Vec<String> {
     let Ok(days) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<(String, Vec<LocalSegment>)> = days
-        .flatten()
+    days.flatten()
         .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|d| {
-            let day = d.file_name().to_str()?.to_owned();
-            if day.starts_with('.') {
-                return None;
-            }
-            let mut segs: Vec<LocalSegment> = std::fs::read_dir(d.path())
-                .ok()?
-                .flatten()
-                .filter_map(|f| {
-                    let file = f.file_name().to_str()?.to_owned();
-                    let start_ms = segment_start_ms(&file)?;
-                    let meta = f.metadata().ok().filter(|m| m.is_file())?;
-                    Some(LocalSegment {
-                        file,
-                        start_ms,
-                        end_ms: mtime_ms(&meta).max(start_ms),
-                        bytes: meta.len(),
-                    })
-                })
-                .collect();
-            segs.sort_by(|a, b| b.file.cmp(&a.file));
-            Some((day, segs))
-        })
-        .collect();
-    out.sort_by(|a, b| b.0.cmp(&a.0));
-    out
+        .filter_map(|d| d.file_name().to_str().map(str::to_owned))
+        .filter(|d| !d.starts_with('.'))
+        .collect()
 }
 
-/// Whether `<root>/<camera>` holds a finished segment. Blocking.
+/// Finished segments of a day folder: name and start, read from the names
+/// only (no `stat`). Blocking.
+fn day_segments(dir: &Path) -> Vec<(String, i64)> {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    files
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().to_str()?.to_owned();
+            let start = segment_start_ms(&name)?;
+            Some((name, start))
+        })
+        .collect()
+}
+
+/// Whether `<root>/<camera>` holds a finished segment: stops at the first
+/// name found, without `stat`. Blocking.
 fn has_segments(dir: &Path) -> bool {
-    local_days(dir).iter().any(|(_, s)| !s.is_empty())
+    let Ok(days) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    days.flatten()
+        .filter(|d| !d.file_name().to_str().is_some_and(|n| n.starts_with('.')))
+        .any(|d| {
+            std::fs::read_dir(d.path()).is_ok_and(|mut files| {
+                files.any(|f| {
+                    f.ok()
+                        .and_then(|f| f.file_name().to_str().and_then(segment_start_ms))
+                        .is_some()
+                })
+            })
+        })
+}
+
+/// The remote paths (without the suffix of an encoding) of the segments of
+/// `destination` the retention deleted, for the cameras whose source it
+/// is.
+fn follow_bases(
+    origin: &str,
+    sources: &[CameraSource],
+    destination: &str,
+    paths: &[PathBuf],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let Some(src) = sources
+            .iter()
+            .find(|s| s.destination == destination && p.starts_with(s.root.join(&s.camera)))
+        else {
+            continue;
+        };
+        let (Some(file), Some(day)) = (
+            p.file_name().and_then(|f| f.to_str()),
+            p.parent()
+                .and_then(Path::file_name)
+                .and_then(|d| d.to_str()),
+        ) else {
+            continue;
+        };
+        out.push(with_origin(
+            origin,
+            &format!("videos/{}/{day}/{file}", src.camera),
+        ));
+    }
+    out
 }
 
 /// Files under `root` (dot folders, `.part` and `.tmp` left out), as
@@ -240,6 +294,10 @@ impl JobHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let (status_tx, status_rx) = watch::channel(JobStatus::default());
         let missed = Arc::new(AtomicBool::new(false));
+        let follows =
+            spec.config.retention == BackupRetention::Follow && spec.config.contents.videos;
+        let origin = spec.origin.clone();
+        let (handle_ledger, handle_sources) = (ledger.clone(), sources.clone());
         let job = Job {
             spec,
             target,
@@ -252,12 +310,19 @@ impl JobHandle {
             confirmed: false,
             pass_bytes: 0,
         };
-        tokio::spawn(job.run(seg_rx, cmd_rx, cancel));
+        let cancel = cancel.child_token();
+        let task = tokio::spawn(job.run(seg_rx, cmd_rx, cancel.clone()));
         Ok(Self {
+            cancel,
+            task: std::sync::Mutex::new(Some(task)),
             segments: seg_tx,
             commands: cmd_tx,
             missed,
             status: status_rx,
+            follows,
+            origin,
+            ledger: handle_ledger,
+            sources: handle_sources,
         })
     }
 
@@ -271,12 +336,34 @@ impl JobHandle {
         queued
     }
 
-    /// The retention of `destination` deleted `paths`.
-    pub fn retention_deleted(&self, destination: &str, paths: Vec<PathBuf>) {
-        let _ = self.commands.try_send(Command::Deleted {
-            destination: destination.to_owned(),
-            paths,
-        });
+    /// The retention of `destination` deleted `paths`: recorded at once in
+    /// the ledger (never lost while a pass runs), made by the next pass.
+    pub async fn retention_deleted(&self, destination: &str, paths: Vec<PathBuf>) {
+        if !self.follows {
+            return;
+        }
+        let sources = self.sources.cameras().await;
+        let bases = follow_bases(&self.origin, &sources, destination, &paths);
+        if bases.is_empty() {
+            return;
+        }
+        if let Err(e) = self.ledger.add_deletes_any_suffix(&bases, now_ms()).await {
+            tracing::warn!(error = %e, "backup: deletions not recorded");
+        }
+    }
+
+    /// Events were missed: the next pass compares everything.
+    pub fn missed_events(&self) {
+        self.missed.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops the job and waits for its task to end.
+    pub async fn stop(&self) {
+        self.cancel.cancel();
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
     }
 
     /// A full pass now, even outside the window.
@@ -375,7 +462,10 @@ impl Job {
             let pass: Option<(bool, bool)> = tokio::select! {
                 () = cancel.cancelled() => return,
                 Some((camera, path)) = segments.recv(), if !scheduled => {
-                    if let Err(e) = self.send_offered(&camera, path).await {
+                    if retry.is_some() {
+                        // The target failed: the pass of the retry takes it.
+                        self.missed.store(true, Ordering::Relaxed);
+                    } else if let Err(e) = self.send_offered(&camera, path).await {
                         self.fail(&e);
                         retry.get_or_insert((Instant::now() + FIRST_RETRY, FIRST_RETRY));
                     }
@@ -386,10 +476,6 @@ impl Job {
                     Command::Confirm => {
                         self.confirmed = true;
                         Some((false, true))
-                    }
-                    Command::Deleted { destination, paths } => {
-                        self.note_deleted(&destination, &paths).await;
-                        None
                     }
                 },
                 () = tokio::time::sleep(sleep) => {
@@ -415,7 +501,13 @@ impl Job {
             if scheduled && !forced && window.is_none() {
                 continue;
             }
-            match self.pass(full, forced).await {
+            // A job stopped (settings changed, removed) stops at once, even
+            // in the middle of a pass.
+            let result = tokio::select! {
+                r = self.pass(full, forced, &mut segments) => r,
+                () = cancel.cancelled() => return,
+            };
+            match result {
                 Ok(complete) => {
                     retry = None;
                     next_light = Instant::now() + LIGHT_EVERY;
@@ -486,11 +578,16 @@ impl Job {
 
     /// One pass: `full` compares every recording. Returns whether it went
     /// to its end (a scheduled pass stops with its window).
-    async fn pass(&mut self, full: bool, forced: bool) -> Result<bool, TargetError> {
+    async fn pass(
+        &mut self,
+        full: bool,
+        forced: bool,
+        offered: &mut mpsc::Receiver<(String, PathBuf)>,
+    ) -> Result<bool, TargetError> {
         self.update(|s| s.running = true);
         self.pass_bytes = 0;
         let started = Instant::now();
-        let result = self.pass_steps(full, forced).await;
+        let result = self.pass_steps(full, forced, offered).await;
         let totals = self
             .ledger
             .totals(&self.origin_prefix())
@@ -501,7 +598,6 @@ impl Job {
         let secs = started.elapsed().as_secs_f64().max(0.001);
         let rate = (self.pass_bytes as f64 / secs) as u64;
         let at = now_ms();
-        self.confirmed = false;
         let outcome = match &result {
             Ok(_) => None,
             Err(e) => Some(e.message.clone()),
@@ -528,7 +624,12 @@ impl Job {
         result
     }
 
-    async fn pass_steps(&mut self, full: bool, forced: bool) -> Result<bool, TargetError> {
+    async fn pass_steps(
+        &mut self,
+        full: bool,
+        forced: bool,
+        offered: &mut mpsc::Receiver<(String, PathBuf)>,
+    ) -> Result<bool, TargetError> {
         let c = self.config().clone();
         if c.encrypt && self.spec.key.is_none() {
             return Err(TargetError::other(
@@ -544,7 +645,7 @@ impl Job {
         }
         let mut complete = true;
         if full && c.contents.videos {
-            complete = self.videos_step(forced).await?;
+            complete = self.videos_step(forced, offered).await?;
         }
         if c.contents.images && self.still_in_window(forced) {
             self.images_step().await?;
@@ -553,7 +654,9 @@ impl Job {
         Ok(complete)
     }
 
-    /// Writes the manifest when missing, or when the passphrase changed.
+    /// Writes the manifest when missing, or when the key or the passphrase
+    /// changed (the previous keys kept); refuses an origin another
+    /// installation writes under.
     async fn manifest(&mut self) -> Result<(), TargetError> {
         if self.manifest_ok || self.config().legacy {
             return Ok(());
@@ -567,30 +670,65 @@ impl Job {
             Err(e) if e.kind == TargetErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let wrapped_ok = match (&current, &self.spec.passphrase, &self.spec.key) {
-            (Some(m), Some(pass), Some(_)) => {
-                let (pass, key) = (pass.clone(), m.key.clone());
-                blocking(move || key.is_some_and(|k| k.unwrap(&pass).is_ok()))
+        if let Some(theirs) = current.as_ref().and_then(|m| m.installation.as_deref())
+            && theirs != self.spec.installation
+        {
+            return Err(TargetError::other(format!(
+                "une autre installation de RustNVR écrit déjà sous le nom « {} » à cet endroit : \
+                 donnez un autre nom à cette installation (Paramètres → Sauvegarde)",
+                self.spec.origin
+            )));
+        }
+        let ours = self.spec.key.as_ref().map(MasterKey::to_text);
+        let pass = self.spec.passphrase.clone();
+        // What the manifest's key is, opened with our passphrase.
+        let opened = match (&current, &pass) {
+            (Some(m), Some(p)) => {
+                let (k, p) = (m.key.clone(), p.clone());
+                blocking(move || k.and_then(|k| k.unwrap(&p).ok()).map(|k| k.to_text()))
                     .await
-                    .unwrap_or(false)
+                    .flatten()
             }
-            (Some(_), _, None) => true,
-            _ => false,
+            _ => None,
         };
-        if !wrapped_ok {
-            let key = match (&self.spec.key, &self.spec.passphrase) {
+        let up_to_date = match &current {
+            None => false,
+            Some(m) => {
+                m.installation.is_some()
+                    && match &ours {
+                        Some(k) => opened.as_ref() == Some(k),
+                        None => true,
+                    }
+            }
+        };
+        if !up_to_date {
+            let key = match (&self.spec.key, &pass) {
                 (Some(k), Some(p)) => {
                     let (k, p) = (k.clone(), p.clone());
                     blocking(move || k.wrap(&p).ok()).await.flatten()
                 }
                 _ => None,
             };
+            let mut previous = Vec::new();
+            if let Some(m) = &current {
+                // Its key, unless it is ours under the same passphrase.
+                if let Some(k) = &m.key
+                    && !(ours.is_some() && opened == ours)
+                {
+                    previous.push(k.clone());
+                }
+                previous.extend(m.previous_keys.iter().cloned());
+            }
+            previous.dedup_by(|a, b| a.data == b.data);
+            previous.truncate(PREVIOUS_KEYS);
             let manifest = Manifest {
                 format: 1,
                 origin: self.spec.origin.clone(),
                 rustnvr: rustnvr_core::release_version().to_owned(),
-                created_ms: now_ms(),
+                created_ms: current.as_ref().map_or_else(now_ms, |m| m.created_ms),
                 key,
+                installation: Some(self.spec.installation.clone()),
+                previous_keys: previous,
             };
             let data = serde_json::to_vec_pretty(&manifest).map_err(|e| other(e.to_string()))?;
             self.target.put(&path, body_from_bytes(data.into())).await?;
@@ -824,8 +962,82 @@ impl Job {
         Ok(())
     }
 
-    /// Every recording compared with the ledger, the newest first.
-    async fn videos_step(&mut self, forced: bool) -> Result<bool, TargetError> {
+    /// The segments of `day` of `src` not sent yet (the ledger compared by
+    /// name: segments never change once finished); `stat` only for those.
+    async fn missing_of_day(
+        &self,
+        src: &CameraSource,
+        day: &str,
+        enc: &Encoding,
+    ) -> Result<Vec<LocalSegment>, TargetError> {
+        let dir = src.root.join(&src.camera).join(day);
+        let names = blocking({
+            let dir = dir.clone();
+            move || day_segments(&dir)
+        })
+        .await
+        .unwrap_or_default();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prefix = self.remote(&format!("videos/{}/{day}/", src.camera));
+        let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
+        let todo: Vec<(String, i64)> = names
+            .into_iter()
+            .filter(|(_, start)| !self.beyond_days(*start))
+            .filter(|(name, _)| {
+                !sent.contains_key(&self.remote(&video_path(&src.camera, day, name, enc)))
+            })
+            .collect();
+        if todo.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(blocking(move || {
+            todo.into_iter()
+                .filter_map(|(file, start_ms)| {
+                    let meta = std::fs::metadata(dir.join(&file)).ok()?;
+                    meta.is_file().then(|| LocalSegment {
+                        end_ms: mtime_ms(&meta).max(start_ms),
+                        bytes: meta.len(),
+                        file,
+                        start_ms,
+                    })
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default())
+    }
+
+    /// Forgets in the ledger the files under `rel` the target no longer
+    /// has (a backup disk replaced, objects removed): they are sent again.
+    async fn reconcile(&self, rel: &str) -> Result<(), TargetError> {
+        let prefix = self.remote(rel);
+        let listed: HashSet<String> = self
+            .target
+            .list(&prefix)
+            .await?
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
+        let lost: Vec<&String> = sent.keys().filter(|p| !listed.contains(*p)).collect();
+        if !lost.is_empty() {
+            tracing::warn!(job = %self.spec.id, files = lost.len(), "backup: files missing on the target, sent again");
+        }
+        for p in lost {
+            self.ledger.deleted(p).await.map_err(other)?;
+        }
+        Ok(())
+    }
+
+    /// Every recording compared with the ledger, day by day from the
+    /// newest, every camera together; segments just finished go in between.
+    async fn videos_step(
+        &mut self,
+        forced: bool,
+        offered: &mut mpsc::Receiver<(String, PathBuf)>,
+    ) -> Result<bool, TargetError> {
         let sources: Vec<CameraSource> = self
             .sources
             .cameras()
@@ -834,30 +1046,27 @@ impl Job {
             .filter(|s| self.wanted_camera(&s.camera) && s.problem.is_none())
             .collect();
         let enc = self.encoding(Kind::Video);
-        // What is missing, by camera and day.
-        let mut todo: Vec<(CameraSource, String, Vec<LocalSegment>)> = Vec::new();
-        let (mut files, mut bytes, mut oldest) = (0u64, 0u64, None::<i64>);
-        for src in sources {
+        for src in &sources {
+            self.reconcile(&format!("videos/{}/", src.camera)).await?;
+        }
+        let mut days: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+        for (i, src) in sources.iter().enumerate() {
             let dir = src.root.join(&src.camera);
-            let days = blocking(move || local_days(&dir)).await.unwrap_or_default();
-            for (day, segs) in days {
-                let prefix = self.remote(&format!("videos/{}/{day}/", src.camera));
-                let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
-                let missing: Vec<LocalSegment> = segs
-                    .into_iter()
-                    .filter(|s| !self.beyond_days(s.start_ms))
-                    .filter(|s| {
-                        let remote = self.remote(&video_path(&src.camera, &day, &s.file, &enc));
-                        sent.get(&remote) != Some(&s.bytes)
-                    })
-                    .collect();
-                for s in &missing {
+            for d in blocking(move || local_day_names(&dir))
+                .await
+                .unwrap_or_default()
+            {
+                days.entry(d).or_default().push(i);
+            }
+        }
+        // What is missing, for the status.
+        let (mut files, mut bytes, mut oldest) = (0u64, 0u64, None::<i64>);
+        for (day, cams) in &days {
+            for &i in cams {
+                for s in self.missing_of_day(&sources[i], day, &enc).await? {
                     files += 1;
                     bytes += s.bytes;
                     oldest = Some(oldest.map_or(s.start_ms, |o: i64| o.min(s.start_ms)));
-                }
-                if !missing.is_empty() {
-                    todo.push((src.clone(), day, missing));
                 }
             }
         }
@@ -866,12 +1075,28 @@ impl Job {
             s.pending_bytes = bytes;
             s.oldest_pending_ms = oldest;
         });
-        for (src, day, segs) in todo {
-            for seg in segs {
+        let scheduled = self.scheduled();
+        for (day, cams) in days.iter().rev() {
+            let mut todo: Vec<(usize, LocalSegment)> = Vec::new();
+            for &i in cams {
+                todo.extend(
+                    self.missing_of_day(&sources[i], day, &enc)
+                        .await?
+                        .into_iter()
+                        .map(|s| (i, s)),
+                );
+            }
+            todo.sort_by_key(|t| std::cmp::Reverse(t.1.start_ms));
+            for (i, seg) in todo {
                 if !self.still_in_window(forced) {
                     return Ok(false);
                 }
-                self.send_segment(&src, &day, &seg).await?;
+                if !scheduled {
+                    while let Ok((camera, path)) = offered.try_recv() {
+                        self.send_offered(&camera, path).await?;
+                    }
+                }
+                self.send_segment(&sources[i], day, &seg).await?;
                 self.update(|s| {
                     s.pending_files = s.pending_files.saturating_sub(1);
                     s.pending_bytes = s.pending_bytes.saturating_sub(seg.bytes);
@@ -882,24 +1107,33 @@ impl Job {
         Ok(true)
     }
 
-    /// Pictures: sent when new; with « follow », those gone from the disk
-    /// are deleted from the backup (guarded like the recordings).
+    /// Days the pictures of `kind` are kept on the backup.
+    fn image_days(&self, kind: &str) -> Option<u32> {
+        match self.config().retention {
+            BackupRetention::Days { days } => Some(days),
+            BackupRetention::Follow => self.sources.images_keep_days(kind),
+            BackupRetention::Forever => None,
+        }
+    }
+
+    /// Pictures: sent when new. Never deleted because they are missing on
+    /// the disk; those older than the days kept are (see `deletions`).
     async fn images_step(&mut self) -> Result<(), TargetError> {
         let enc = self.encoding(Kind::Image);
+        let now = now_ms();
         for (kind, root) in self.sources.image_roots() {
+            let keep = self.image_days(&kind);
             let walk = root.clone();
             let local = blocking(move || local_files(&walk))
                 .await
                 .unwrap_or_default();
             let prefix = self.remote(&format!("images/{kind}/"));
             let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
-            let mut present = HashSet::new();
             for (rel, size, mtime) in &local {
-                if self.beyond_days(*mtime) {
+                if keep.is_some_and(|d| *mtime < now - i64::from(d) * DAY_MS) {
                     continue;
                 }
                 let remote = self.remote(&image_path(&kind, rel, &enc));
-                present.insert(remote.clone());
                 if sent.get(&remote) == Some(size) {
                     continue;
                 }
@@ -920,76 +1154,86 @@ impl Job {
                     Err(e) => return Err(e),
                 }
             }
-            if self.config().retention == BackupRetention::Follow && !local.is_empty() {
-                let gone: Vec<String> = sent
-                    .keys()
-                    .filter(|p| !present.contains(*p))
-                    .filter(|p| {
-                        // Same picture under another encoding is not gone.
-                        let base = SUFFIXES.iter().fold(p.as_str(), |b, s| {
-                            if s.is_empty() {
-                                b
-                            } else {
-                                b.strip_suffix(s).unwrap_or(b)
-                            }
-                        });
-                        !present.iter().any(|q| q.starts_with(base))
-                    })
-                    .cloned()
-                    .collect();
-                self.ledger
-                    .add_deletes(&gone, now_ms())
-                    .await
-                    .map_err(other)?;
-            }
         }
         Ok(())
     }
 
-    /// The retention of the server deleted `paths` of `destination`.
-    async fn note_deleted(&mut self, destination: &str, paths: &[PathBuf]) {
-        if self.config().retention != BackupRetention::Follow || !self.config().contents.videos {
-            return;
-        }
-        let sources = self.sources.cameras().await;
-        let mut remote = Vec::new();
-        for p in paths {
-            let Some(src) = sources
-                .iter()
-                .find(|s| s.destination == destination && p.starts_with(s.root.join(&s.camera)))
-            else {
-                continue;
-            };
-            let (Some(file), Some(day)) = (
-                p.file_name().and_then(|f| f.to_str()),
-                p.parent()
-                    .and_then(Path::file_name)
-                    .and_then(|d| d.to_str()),
-            ) else {
-                continue;
-            };
-            for suffix in SUFFIXES {
-                remote.push(self.remote(&format!("videos/{}/{day}/{file}{suffix}", src.camera)));
+    /// Counts of the groups of `follow` and `own`: on the backup, sent last
+    /// week, deletions waiting (all of them).
+    async fn group_counts(
+        &self,
+        follow: &[String],
+        own: &[String],
+        now: i64,
+    ) -> Result<HashMap<String, GroupCount>, TargetError> {
+        let mut own_n: HashMap<String, u64> = HashMap::new();
+        for p in own {
+            if let Some(g) = group_of(&self.spec.origin, p) {
+                *own_n.entry(g).or_default() += 1;
             }
         }
-        if let Err(e) = self.ledger.add_deletes(&remote, now_ms()).await {
-            tracing::warn!(job = %self.spec.id, error = %e, "backup: deletions not recorded");
+        let follow_groups: HashSet<String> = follow
+            .iter()
+            .filter_map(|p| group_of(&self.spec.origin, p))
+            .collect();
+        let mut counts = HashMap::new();
+        for g in follow_groups.iter().chain(own_n.keys()) {
+            if counts.contains_key(g) {
+                continue;
+            }
+            let remote = self.ledger.totals(g).await.map_err(other)?.0;
+            let recent = self
+                .ledger
+                .sent_since(g, now - RECENT_DAYS * DAY_MS)
+                .await
+                .map_err(other)?;
+            let mut pending = own_n.get(g).copied().unwrap_or(0);
+            if follow_groups.contains(g) {
+                pending += self.ledger.pending_count(g).await.map_err(other)?;
+            }
+            counts.insert(
+                g.clone(),
+                GroupCount {
+                    remote,
+                    recent,
+                    pending,
+                },
+            );
         }
+        Ok(counts)
+    }
+
+    /// Whether the source of each camera of `follow` can be trusted (read,
+    /// not empty).
+    async fn health_of(&self, follow: &[String]) -> HashMap<String, bool> {
+        let cameras: HashSet<String> = follow
+            .iter()
+            .filter_map(|p| parse_video_path(p).map(|(c, ..)| c))
+            .collect();
+        let mut healthy = HashMap::new();
+        if cameras.is_empty() {
+            return healthy;
+        }
+        for src in self.sources.cameras().await {
+            if !cameras.contains(&src.camera) {
+                continue;
+            }
+            let ok = src.problem.is_none() && {
+                let dir = src.root.join(&src.camera);
+                blocking(move || has_segments(&dir)).await.unwrap_or(false)
+            };
+            healthy.insert(src.camera, ok);
+        }
+        healthy
     }
 
     /// Deletions due: those of the retention (« follow »), those beyond the
-    /// days kept or the largest size; checked by the guards.
+    /// days kept or the largest size; checked by the guards, by batches,
+    /// the whole wave counted.
     async fn deletions(&mut self) -> Result<(), TargetError> {
         let c = self.config().clone();
         let now = now_ms();
-        let follow: Vec<String> = if c.retention == BackupRetention::Follow {
-            self.ledger
-                .pending_deletes(DELETES_PER_PASS)
-                .await
-                .map_err(other)?
-        } else {
-            Vec::new()
-        };
+        let follows = c.retention == BackupRetention::Follow;
         let mut own: Vec<String> = Vec::new();
         if let BackupRetention::Days { days } = c.retention {
             let before = now - i64::from(days) * DAY_MS;
@@ -1000,6 +1244,21 @@ impl Job {
                         .await
                         .map_err(other)?,
                 );
+            }
+        }
+        if follows {
+            for (kind, _) in self.sources.image_roots() {
+                if let Some(d) = self.sources.images_keep_days(&kind) {
+                    own.extend(
+                        self.ledger
+                            .sent_before(
+                                &self.remote(&format!("images/{kind}/")),
+                                now - i64::from(d) * DAY_MS,
+                            )
+                            .await
+                            .map_err(other)?,
+                    );
+                }
             }
         }
         if let Some(gb) = c.max_size_gb {
@@ -1024,53 +1283,62 @@ impl Job {
                 }
             }
         }
-        if follow.is_empty() && own.is_empty() {
-            self.update(|s| s.deletes_blocked = None);
-            return Ok(());
-        }
-        // Counts of the groups, health of the sources.
-        let mut counts: HashMap<String, GroupCount> = HashMap::new();
-        for p in follow.iter().chain(own.iter()) {
-            let Some(g) = group_of(&self.spec.origin, p) else {
-                continue;
+        let mut blocked: Vec<String> = Vec::new();
+        loop {
+            let follow: Vec<String> = if follows {
+                self.ledger
+                    .pending_deletes(DELETES_PER_PASS)
+                    .await
+                    .map_err(other)?
+            } else {
+                Vec::new()
             };
-            if counts.contains_key(&g) {
-                continue;
+            let mine = std::mem::take(&mut own);
+            if follow.is_empty() && mine.is_empty() {
+                break;
             }
-            let remote = self.ledger.totals(&g).await.map_err(other)?.0;
-            let recent = self
-                .ledger
-                .sent_since(&g, now - RECENT_DAYS * DAY_MS)
-                .await
-                .map_err(other)?;
-            counts.insert(g, GroupCount { remote, recent });
+            let counts = self.group_counts(&follow, &mine, now).await?;
+            let healthy = self.health_of(&follow).await;
+            blocked.clear();
+            let mut allowed = Vec::new();
+            for (list, is_follow) in [(&follow, true), (&mine, false)] {
+                match allowed_deletes(
+                    &self.spec.origin,
+                    list,
+                    &counts,
+                    &healthy,
+                    is_follow,
+                    self.confirmed,
+                ) {
+                    Ok(v) => allowed.extend(v),
+                    Err(e) => blocked.push(e),
+                }
+            }
+            if allowed.is_empty() {
+                break;
+            }
+            let more = follow.len() >= DELETES_PER_PASS as usize;
+            for p in allowed {
+                self.target.delete(&p).await?;
+                self.ledger.deleted(&p).await.map_err(other)?;
+            }
+            if !more {
+                break;
+            }
         }
-        let mut healthy: HashMap<String, bool> = HashMap::new();
-        for src in self.sources.cameras().await {
-            let ok = src.problem.is_none() && {
-                let dir = src.root.join(&src.camera);
-                blocking(move || has_segments(&dir)).await.unwrap_or(false)
+        // A confirmation holds until what it let through is done.
+        if blocked.is_empty() {
+            let left = if follows {
+                self.ledger
+                    .pending_count(&self.origin_prefix())
+                    .await
+                    .map_err(other)?
+            } else {
+                0
             };
-            healthy.insert(src.camera, ok);
-        }
-        let mut blocked = Vec::new();
-        let mut allowed = Vec::new();
-        for (list, is_follow) in [(&follow, true), (&own, false)] {
-            match allowed_deletes(
-                &self.spec.origin,
-                list,
-                &counts,
-                &healthy,
-                is_follow,
-                self.confirmed,
-            ) {
-                Ok(v) => allowed.extend(v),
-                Err(e) => blocked.push(e),
+            if left == 0 {
+                self.confirmed = false;
             }
-        }
-        for p in allowed {
-            self.target.delete(&p).await?;
-            self.ledger.deleted(&p).await.map_err(other)?;
         }
         let blocked = (!blocked.is_empty()).then(|| blocked.join(" ; "));
         if let Some(b) = &blocked {
@@ -1098,7 +1366,8 @@ mod tests {
         cameras: Mutex<Vec<CameraSource>>,
         digest: Mutex<[u8; 32]>,
         scratch: PathBuf,
-        images: Vec<(String, PathBuf)>,
+        images: Mutex<Vec<(String, PathBuf)>>,
+        keep_thumbnails: Option<u32>,
     }
 
     impl Sources for Fake {
@@ -1123,7 +1392,12 @@ mod tests {
             )
         }
         fn image_roots(&self) -> Vec<(String, PathBuf)> {
-            self.images.clone()
+            self.images.lock().expect("lock").clone()
+        }
+        fn images_keep_days(&self, kind: &str) -> Option<u32> {
+            (kind == "thumbnails")
+                .then_some(self.keep_thumbnails)
+                .flatten()
         }
         fn events_overlap(&self, _: &str, _: i64, _: i64) -> BoxFuture<'_, bool> {
             Box::pin(async { true })
@@ -1137,6 +1411,8 @@ mod tests {
     struct Recording {
         inner: FolderTarget,
         order: Mutex<Vec<String>>,
+        /// Milliseconds each write waits (a slow uplink).
+        delay_ms: std::sync::atomic::AtomicU64,
     }
 
     impl Target for Recording {
@@ -1152,7 +1428,12 @@ mod tests {
             body: crate::Body,
         ) -> BoxFuture<'_, Result<u64, crate::TargetError>> {
             self.order.lock().expect("lock").push(path.to_owned());
-            self.inner.put(path, body)
+            let delay = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+            let put = self.inner.put(path, body);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                put.await
+            })
         }
         fn get(&self, p: &str) -> BoxFuture<'_, Result<crate::Body, crate::TargetError>> {
             self.inner.get(p)
@@ -1196,11 +1477,13 @@ mod tests {
             }]),
             digest: Mutex::new([1u8; 32]),
             scratch,
-            images: Vec::new(),
+            images: Mutex::new(Vec::new()),
+            keep_thumbnails: None,
         });
         let target = Arc::new(Recording {
             inner: FolderTarget::new(dest.clone(), Arc::new(|| None)),
             order: Mutex::new(Vec::new()),
+            delay_ms: std::sync::atomic::AtomicU64::new(0),
         });
         Setup {
             _dir: dir,
@@ -1266,13 +1549,18 @@ mod tests {
             id: config.id.clone(),
             origin: "maison".to_owned(),
             config,
+            installation: "test-installation".to_owned(),
             key: None,
             passphrase: None,
         }
     }
 
     fn segment(rec: &Path, day: &str, name: &str) -> PathBuf {
-        let d = rec.join("jardin").join(day);
+        segment_of(rec, "jardin", day, name)
+    }
+
+    fn segment_of(rec: &Path, camera: &str, day: &str, name: &str) -> PathBuf {
+        let d = rec.join(camera).join(day);
         std::fs::create_dir_all(&d).expect("mkdir");
         let p = d.join(name);
         std::fs::write(&p, b"fake mp4").expect("write");
@@ -1396,7 +1684,7 @@ mod tests {
         // The retention deletes a; b disappears without being announced.
         std::fs::remove_file(&a).expect("rm");
         std::fs::remove_file(&b).expect("rm");
-        h.retention_deleted("local", vec![a]);
+        h.retention_deleted("local", vec![a]).await;
         h.run_now();
         passes(&h, 2).await;
         let got = remote(&s).await;
@@ -1427,7 +1715,7 @@ mod tests {
         );
         passes(&h, 1).await;
         s.sources.cameras.lock().expect("lock")[0].problem = Some("partage non monté".to_owned());
-        h.retention_deleted("local", vec![a]);
+        h.retention_deleted("local", vec![a]).await;
         h.run_now();
         let st = passes(&h, 2).await;
         assert_eq!(st.deletes_blocked, None);
@@ -1467,7 +1755,7 @@ mod tests {
         for p in &gone {
             std::fs::remove_file(p).expect("rm");
         }
-        h.retention_deleted("local", gone);
+        h.retention_deleted("local", gone).await;
         h.run_now();
         let st = passes(&h, 2).await;
         assert!(st.deletes_blocked.is_some());
@@ -1737,5 +2025,375 @@ mod tests {
         let st = passes(&h, 2).await;
         assert_eq!(st.last_error, None);
         assert_eq!(st.sent_files, 1);
+    }
+
+    fn minute(n: u32) -> String {
+        format!("20261231T10{:02}{:02}.000Z.mp4", n / 60, n % 60)
+    }
+
+    #[tokio::test]
+    async fn mass_delete_wave_is_judged_whole_not_per_batch() {
+        // 40 on the backup, 9 deleted at once: beyond a tenth, even though
+        // one batch of deletions (3 in tests) is under it.
+        let s = setup();
+        let mut gone = Vec::new();
+        for n in 0..40 {
+            let p = segment(&s.rec, "2026-12-31", &minute(n));
+            if n < 9 {
+                gone.push(p);
+            }
+        }
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        s.ledger.age_all(8 * 86_400_000);
+        for p in &gone {
+            std::fs::remove_file(p).expect("rm");
+        }
+        h.retention_deleted("local", gone).await;
+        h.run_now();
+        let st = passes(&h, 2).await;
+        assert!(st.deletes_blocked.is_some(), "{st:?}");
+        assert_eq!(
+            remote(&s)
+                .await
+                .iter()
+                .filter(|p| p.contains("/videos/"))
+                .count(),
+            40
+        );
+    }
+
+    #[tokio::test]
+    async fn follow_deletions_are_all_recorded() {
+        let s = setup();
+        let paths: Vec<PathBuf> = (0..200)
+            .map(|n| segment(&s.rec, "2026-12-31", &minute(n)))
+            .collect();
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        for p in paths {
+            h.retention_deleted("local", vec![p]).await;
+        }
+        assert_eq!(
+            s.ledger
+                .pending_deletes(1_000)
+                .await
+                .expect("pending")
+                .len(),
+            200
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_on_target_is_sent_again() {
+        let s = setup();
+        segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        let file = s
+            .dest
+            .join("maison/videos/jardin/2026-12-31/20261231T101500.000Z.mp4");
+        std::fs::remove_file(&file).expect("rm");
+        h.run_now();
+        passes(&h, 2).await;
+        assert!(file.is_file(), "sent again");
+    }
+
+    #[tokio::test]
+    async fn catch_up_is_newest_first_across_cameras() {
+        let s = setup();
+        s.sources.cameras.lock().expect("lock").push(CameraSource {
+            camera: "allee".to_owned(),
+            destination: "local".to_owned(),
+            root: s.rec.clone(),
+            problem: None,
+        });
+        segment_of(&s.rec, "jardin", "2026-12-29", "20261229T100000.000Z.mp4");
+        segment_of(&s.rec, "jardin", "2026-12-30", "20261230T100000.000Z.mp4");
+        segment_of(&s.rec, "allee", "2026-12-29", "20261229T110000.000Z.mp4");
+        segment_of(&s.rec, "allee", "2026-12-31", "20261231T100000.000Z.mp4");
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        let order: Vec<String> = s
+            .target
+            .order
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|p| p.contains("/videos/"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                "maison/videos/allee/2026-12-31/20261231T100000.000Z.mp4".to_owned(),
+                "maison/videos/jardin/2026-12-30/20261230T100000.000Z.mp4".to_owned(),
+                "maison/videos/allee/2026-12-29/20261229T110000.000Z.mp4".to_owned(),
+                "maison/videos/jardin/2026-12-29/20261229T100000.000Z.mp4".to_owned(),
+            ]
+        );
+    }
+
+    /// Never ends a write.
+    struct Hanging;
+
+    impl Target for Hanging {
+        fn list(
+            &self,
+            _: &str,
+        ) -> BoxFuture<'_, Result<Vec<crate::RemoteEntry>, crate::TargetError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn put(&self, _: &str, _: crate::Body) -> BoxFuture<'_, Result<u64, crate::TargetError>> {
+            Box::pin(std::future::pending())
+        }
+        fn get(&self, p: &str) -> BoxFuture<'_, Result<crate::Body, crate::TargetError>> {
+            let e = crate::TargetError::not_found(p);
+            Box::pin(async move { Err(e) })
+        }
+        fn delete(&self, _: &str) -> BoxFuture<'_, Result<(), crate::TargetError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn free_bytes(&self) -> BoxFuture<'_, Option<u64>> {
+            Box::pin(async { None })
+        }
+        fn describe(&self) -> String {
+            "hanging".to_owned()
+        }
+        fn offsite(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_running_pass() {
+        let s = setup();
+        segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        let h = JobHandle::spawn(
+            spec(job(BackupMode::Instant, VIDEOS, BackupRetention::Follow)),
+            Arc::new(Hanging),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        let mut rx = h.status();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !rx.borrow_and_update().running {
+                rx.changed().await.expect("status");
+            }
+        })
+        .await
+        .expect("running");
+        tokio::time::timeout(Duration::from_secs(2), h.stop())
+            .await
+            .expect("stopped in time");
+    }
+
+    #[tokio::test]
+    async fn other_installation_on_the_same_origin_is_refused() {
+        let s = setup();
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        assert_eq!(passes(&h, 1).await.last_error, None);
+        h.stop().await;
+        let mut other = spec(job(BackupMode::Instant, VIDEOS, BackupRetention::Follow));
+        other.installation = "autre".to_owned();
+        let h = JobHandle::spawn(
+            other,
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        let st = passes(&h, 1).await;
+        assert!(
+            st.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("autre installation")),
+            "{st:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_key_keeps_the_previous_one_in_the_manifest() {
+        let s = setup();
+        let (k1, k2) = (
+            MasterKey::generate().expect("key"),
+            MasterKey::generate().expect("key"),
+        );
+        let mut sp = spec(job(BackupMode::Instant, VIDEOS, BackupRetention::Follow));
+        sp.passphrase = Some("une phrase".to_owned());
+        sp.key = Some(k1.clone());
+        let h = JobHandle::spawn(
+            sp.clone(),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        h.stop().await;
+        sp.key = Some(k2.clone());
+        let h = JobHandle::spawn(
+            sp,
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        let text =
+            std::fs::read_to_string(s.dest.join("maison/rustnvr-backup.json")).expect("manifest");
+        let m: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let key: WrappedKey = serde_json::from_value(m["key"].clone()).expect("key");
+        assert_eq!(
+            key.unwrap("une phrase").expect("unwrap").to_text(),
+            k2.to_text()
+        );
+        let old: Vec<WrappedKey> =
+            serde_json::from_value(m["previous_keys"].clone()).expect("previous");
+        assert_eq!(old.len(), 1);
+        assert_eq!(
+            old[0].unwrap("une phrase").expect("unwrap").to_text(),
+            k1.to_text()
+        );
+    }
+
+    const IMAGES: BackupContents = BackupContents {
+        config: false,
+        database: false,
+        videos: false,
+        images: true,
+    };
+
+    #[tokio::test]
+    async fn pictures_are_not_deleted_because_missing() {
+        let s = setup();
+        let thumbs = s.rec.parent().expect("dir").join("thumbs");
+        std::fs::create_dir_all(thumbs.join("jardin")).expect("mkdir");
+        for n in 0..30 {
+            std::fs::write(thumbs.join(format!("jardin/{n}.jpg")), b"jpeg").expect("write");
+        }
+        *s.sources.images.lock().expect("lock") = vec![("thumbnails".to_owned(), thumbs.clone())];
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, IMAGES, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        std::fs::remove_file(thumbs.join("jardin/0.jpg")).expect("rm");
+        h.run_now();
+        passes(&h, 2).await;
+        assert!(
+            remote(&s)
+                .await
+                .iter()
+                .any(|p| p.ends_with("thumbnails/jardin/0.jpg"))
+        );
+    }
+
+    #[tokio::test]
+    async fn thumbnails_follow_the_event_retention() {
+        let mut s = setup();
+        Arc::get_mut(&mut s.sources).expect("only").keep_thumbnails = Some(2);
+        let thumbs = s.rec.parent().expect("dir").join("thumbs");
+        std::fs::create_dir_all(thumbs.join("jardin")).expect("mkdir");
+        let old = thumbs.join("jardin/old.jpg");
+        std::fs::write(&old, b"jpeg").expect("write");
+        let three_days = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .expect("open")
+            .set_modified(three_days)
+            .expect("mtime");
+        std::fs::write(thumbs.join("jardin/new.jpg"), b"jpeg").expect("write");
+        *s.sources.images.lock().expect("lock") = vec![("thumbnails".to_owned(), thumbs.clone())];
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, IMAGES, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        let r = remote(&s).await;
+        assert!(r.iter().any(|p| p.ends_with("jardin/new.jpg")), "{r:?}");
+        assert!(!r.iter().any(|p| p.ends_with("jardin/old.jpg")), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn offered_segments_go_during_a_long_pass() {
+        let s = setup();
+        for n in 0..300 {
+            segment(
+                &s.rec,
+                "2026-12-30",
+                &format!("20261230T10{:02}{:02}.000Z.mp4", n / 60, n % 60),
+            );
+        }
+        s.target
+            .delay_ms
+            .store(10, std::sync::atomic::Ordering::Relaxed);
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        let mut rx = h.status();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !rx.borrow_and_update().running {
+                rx.changed().await.expect("status");
+            }
+        })
+        .await
+        .expect("running");
+        // The listing of the pass is made: it cannot see the new segment.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while s
+                .target
+                .order
+                .lock()
+                .expect("lock")
+                .iter()
+                .filter(|p| p.contains("/videos/"))
+                .count()
+                < 2
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("sending");
+        let fresh = segment(&s.rec, "2026-12-31", "20261231T235900.000Z.mp4");
+        assert!(h.offer_segment("jardin", fresh));
+        passes(&h, 1).await;
+        let order: Vec<String> = s
+            .target
+            .order
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|p| p.contains("/videos/"))
+            .cloned()
+            .collect();
+        let at = order
+            .iter()
+            .position(|p| p.ends_with("20261231T235900.000Z.mp4"))
+            .expect("sent");
+        assert!(at < 299, "sent among the catch-up, not after it: {at}");
     }
 }

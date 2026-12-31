@@ -1221,6 +1221,10 @@ pub struct BackupJobsConfig {
     /// RustNVR may share a bucket.
     #[serde(default = "default_backup_origin")]
     pub origin: String,
+    /// Random identifier of this installation, written in the manifest of
+    /// each destination: two RustNVR never write under the same origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
     /// Passphrase wrapping the master key and sealing the configuration
     /// backups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1237,6 +1241,7 @@ impl Default for BackupJobsConfig {
     fn default() -> Self {
         Self {
             origin: default_backup_origin(),
+            installation: None,
             passphrase: None,
             master_key: None,
             jobs: Vec::new(),
@@ -1635,6 +1640,10 @@ pub enum WebhookEvent {
     /// A recording destination became unusable (share not mounted, not
     /// writable…) or usable again. Not limited by cameras nor objects.
     Storage,
+    /// A backup job went into alert (no successful backup for too long,
+    /// deletions blocked, cannot start) or back to normal. Not limited by
+    /// cameras nor objects.
+    Backup,
     /// A camera has sent no picture for a minute (offline), or is back
     /// after that. Limited by cameras, not by objects.
     Camera,
