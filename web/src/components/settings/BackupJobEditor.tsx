@@ -14,8 +14,11 @@ const DAYS = [1, 2, 3, 4, 5, 6, 7]
 
 /** Where a backup is (the job editor, opening a backup to restore). */
 export interface TargetDraft {
-  kind: 'folder' | 's3' | 'rustnvr'
+  kind: 'folder' | 's3' | 'rustnvr' | 'rclone'
   destination: string
+  /** rclone service and folder in it. */
+  rcloneRemote: string
+  rclonePath: string
   url: string
   code: string
   endpoint: string
@@ -28,8 +31,17 @@ export interface TargetDraft {
   legacy: boolean
 }
 
+/** The rclone services the editor can choose (`available`: rclone works). */
+export interface RcloneChoice {
+  available: boolean
+  names: string[]
+}
+
+/** Same rule as the server (`valid_rclone_path`): relative, plain. */
+const RCLONE_PATH_RE = /^([^/\\:\0]+(\/[^/\\:\0]+)*)?$/
+
 /** An empty target. */
-export const emptyTarget: TargetDraft = { kind: 'folder', destination: '', url: '', code: '', endpoint: '', region: 'us-east-1', bucket: '', prefix: '', accessKey: '', secret: '', hasSecret: false, legacy: false }
+export const emptyTarget: TargetDraft = { kind: 'folder', destination: '', rcloneRemote: '', rclonePath: '', url: '', code: '', endpoint: '', region: 'us-east-1', bucket: '', prefix: '', accessKey: '', secret: '', hasSecret: false, legacy: false }
 
 interface Draft extends TargetDraft {
   id: string
@@ -63,12 +75,15 @@ interface Draft extends TargetDraft {
 function toDraft(j: BackupJobView | null): Draft {
   const s3 = j?.target.type === 's3' ? j.target : null
   const remote = j?.target.type === 'rustnvr' ? j.target : null
+  const rclone = j?.target.type === 'rclone' ? j.target : null
   return {
     id: j?.id ?? '',
     name: j?.name ?? '',
     enabled: j?.enabled ?? true,
-    kind: s3 ? 's3' : remote ? 'rustnvr' : 'folder',
+    kind: s3 ? 's3' : remote ? 'rustnvr' : rclone ? 'rclone' : 'folder',
     destination: j?.target.type === 'folder' ? j.target.destination : '',
+    rcloneRemote: rclone?.remote ?? '',
+    rclonePath: rclone?.path ?? '',
     url: remote?.url ?? '',
     code: '',
     endpoint: s3?.endpoint ?? '',
@@ -124,6 +139,7 @@ const optionalNumber = (s: string) => (s.trim() === '' ? null : Number(s))
 
 /** The target described by `d`. */
 export function targetOf(d: TargetDraft): BackupTarget {
+  if (d.kind === 'rclone') return { type: 'rclone', remote: d.rcloneRemote, path: d.rclonePath.trim().replace(/^\/+|\/+$/g, '') }
   return d.kind === 'folder'
     ? { type: 'folder', destination: d.destination }
     : d.kind === 'rustnvr'
@@ -142,6 +158,8 @@ export function targetOf(d: TargetDraft): BackupTarget {
 /** Why the target `d` is incomplete. */
 export function targetProblem(d: TargetDraft): string | null {
   if (d.kind === 'folder' && !d.destination) return t('backupJobs.chooseStorage')
+  if (d.kind === 'rclone' && !d.rcloneRemote) return t('backupJobs.rcloneChoose')
+  if (d.kind === 'rclone' && (/(^|\/)\.\.?(\/|$)/.test(d.rclonePath.trim()) || !RCLONE_PATH_RE.test(d.rclonePath.trim().replace(/^\/+|\/+$/g, '')))) return t('backupJobs.rclonePathRule')
   if (d.kind === 's3' && (!d.bucket.trim() || !d.accessKey.trim())) return t('backupJobs.s3Incomplete')
   if (d.kind === 's3' && !d.hasSecret && !d.secret) return t('backupJobs.s3Secret')
   if (d.kind === 's3' && d.endpoint.trim() && !/^https?:\/\//.test(d.endpoint.trim())) return t('backupJobs.s3Endpoint')
@@ -190,7 +208,19 @@ function problem(d: Draft): string | null {
 }
 
 /** The fields of a target. */
-export function TargetFields({ d, set, destinations }: { d: TargetDraft; set: <K extends keyof TargetDraft>(k: K, v: TargetDraft[K]) => void; destinations: string[] }) {
+export function TargetFields({
+  d,
+  set,
+  destinations,
+  remotes,
+}: {
+  d: TargetDraft
+  set: <K extends keyof TargetDraft>(k: K, v: TargetDraft[K]) => void
+  destinations: string[]
+  remotes: RcloneChoice
+}) {
+  // rclone absent: the choice stays visible, off, with why.
+  const rcloneOff = !remotes.available ? t('backupJobs.rcloneAbsent') : null
   return (
     <>
         <div className="flex flex-wrap gap-4 text-sm">
@@ -206,8 +236,32 @@ export function TargetFields({ d, set, destinations }: { d: TargetDraft; set: <K
             <input type="radio" className={checkCls} checked={d.kind === 'rustnvr'} disabled={d.legacy} onChange={() => set('kind', 'rustnvr')} />
             {t('backupJobs.kindRustnvr')}
           </label>
+          <label className={`flex items-center gap-2 ${rcloneOff && d.kind !== 'rclone' ? 'opacity-60' : ''}`} title={rcloneOff ?? undefined}>
+            <input type="radio" className={checkCls} checked={d.kind === 'rclone'} disabled={d.legacy || (!!rcloneOff && d.kind !== 'rclone')} onChange={() => set('kind', 'rclone')} />
+            {t('backupJobs.kindRclone')}
+          </label>
         </div>
-        {d.kind === 'rustnvr' ? (
+        {rcloneOff && d.kind !== 'rclone' && <p className="text-xs text-muted">{rcloneOff}</p>}
+        {d.kind === 'rclone' ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+              {t('backupJobs.rcloneService')}
+              <select className={inputCls} value={d.rcloneRemote} onChange={(e) => set('rcloneRemote', e.target.value)}>
+                <option value="">{t('backupSettings.choose')}</option>
+                {[...new Set([...remotes.names, ...(d.rcloneRemote ? [d.rcloneRemote] : [])])].map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.rclonePath')}
+              <input className={inputCls} value={d.rclonePath} placeholder="RustNVR" onChange={(e) => set('rclonePath', e.target.value)} />
+            </label>
+            <p className="text-xs text-muted sm:col-span-2">{remotes.names.length === 0 ? t('backupJobs.rcloneNone') : t('backupJobs.rcloneHelp')}</p>
+          </div>
+        ) : d.kind === 'rustnvr' ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm sm:col-span-2">
               {t('backupJobs.rustnvrAddress')}
@@ -271,12 +325,14 @@ export function BackupJobEditor({
   initial,
   view,
   cameras,
+  remotes,
   onCancel,
   onSaved,
 }: {
   initial: BackupJobView | null
   view: BackupsView
   cameras: { id: string; name: string }[]
+  remotes: RcloneChoice
   onCancel: () => void
   onSaved: (v: BackupsView) => void
 }) {
@@ -321,7 +377,7 @@ export function BackupJobEditor({
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t('backupJobs.where')}</legend>
-        <TargetFields d={d} set={(k, v) => setD((p) => ({ ...p, [k]: v }))} destinations={view.destinations} />
+        <TargetFields d={d} set={(k, v) => setD((p) => ({ ...p, [k]: v }))} destinations={view.destinations} remotes={remotes} />
       </fieldset>
 
       <fieldset className="space-y-2">
@@ -464,7 +520,7 @@ export function BackupJobEditor({
           <input type="checkbox" className={checkCls} checked={d.kind !== 'folder' || d.encrypt} disabled={d.kind !== 'folder'} onChange={(e) => set('encrypt', e.target.checked)} />
           {t('backupJobs.encrypt')}
         </label>
-        <p className="text-xs text-muted">{d.kind === 's3' ? t('backupJobs.encryptAlways') : d.kind === 'rustnvr' ? t('backupJobs.encryptRustnvr') : t('backupJobs.encryptHelp')}</p>
+        <p className="text-xs text-muted">{d.kind === 's3' ? t('backupJobs.encryptAlways') : d.kind === 'rclone' ? t('backupJobs.encryptRclone') : d.kind === 'rustnvr' ? t('backupJobs.encryptRustnvr') : t('backupJobs.encryptHelp')}</p>
       </fieldset>
 
       <div>

@@ -1,14 +1,15 @@
 import { AlertTriangle, CheckCircle2, CircleDashed, FolderOpen, KeyRound, Pencil, Play, Plus, RotateCcw, Save, ScanSearch, ShieldCheck, Trash2, Wifi } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
-import { confirmBackupDeletes, deleteBackupJob, getBackups, runBackupJob, setBackupSettings, testBackupJob, verifyBackupJob } from '../../api/endpoints'
+import { confirmBackupDeletes, deleteBackupJob, getBackups, getRclone, runBackupJob, setBackupSettings, testBackupJob, verifyBackupJob } from '../../api/endpoints'
 import { useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
-import type { BackupJobView, BackupsView } from '../../types/api'
+import type { BackupJobView, BackupsView, RcloneView } from '../../types/api'
 import { Button } from '../ui/Button'
 import { BackupJobEditor } from './BackupJobEditor'
+import { RcloneServices } from './RcloneServices'
 import { RecoverySheet } from './RecoverySheet'
 import { RestorePanel } from './RestorePanel'
 import { VaultSettings } from './VaultSettings'
@@ -215,8 +216,15 @@ function JobCard({ job, onView, onEdit, onRestore }: { job: BackupJobView; onVie
 }
 
 /** Paramètres → Sauvegarde: the backup jobs, the 3-2-1 rule, the recovery sheet. */
-export function BackupJobs({ blocked, restore }: { blocked: string | null; restore: boolean }) {
+export function BackupJobs({ blocked, restore, rclone }: { blocked: string | null; restore: boolean; rclone: boolean }) {
   const loaded = useAsync(async () => (blocked ? null : await getBackups()), [blocked])
+  // The online services, when rclone works on the server.
+  const [services, setServices] = useState<RcloneView | null>(null)
+  const readServices = () => {
+    if (rclone && !blocked) getRclone().then(setServices, (e) => setServices({ available: true, problem: describeError(e), remotes: [] }))
+  }
+  useEffect(() => readServices(), [rclone, blocked])
+  const remotes = rclone ? { available: services?.available ?? false, names: services?.remotes.map((r) => r.name) ?? [] } : { available: false, names: [] }
   const [view, setView] = useState<BackupsView | null>(null)
   const [editing, setEditing] = useState<BackupJobView | 'new' | null>(null)
   const [sheet, setSheet] = useState(false)
@@ -263,12 +271,13 @@ export function BackupJobs({ blocked, restore }: { blocked: string | null; resto
         </Button>
       </div>
       {sheet && <RecoverySheet onClose={() => setSheet(false)} />}
-      {restoring && <RestorePanel key={restoring === 'open' ? 'open' : restoring.id} job={restoring === 'open' ? null : restoring} destinations={view.destinations} onClose={() => setRestoring(null)} />}
+      {restoring && <RestorePanel key={restoring === 'open' ? 'open' : restoring.id} job={restoring === 'open' ? null : restoring} destinations={view.destinations} remotes={remotes} onClose={() => setRestoring(null)} />}
       {editing && (
         <BackupJobEditor
           initial={editing === 'new' ? null : editing}
           view={view}
           cameras={cameras}
+          remotes={remotes}
           onCancel={() => setEditing(null)}
           onSaved={(v) => {
             setView(v)
@@ -285,6 +294,7 @@ export function BackupJobs({ blocked, restore }: { blocked: string | null; resto
           ))}
         </ul>
       )}
+      {services && <RcloneServices view={services} onChanged={readServices} />}
       <VaultSettings />
     </div>
   )

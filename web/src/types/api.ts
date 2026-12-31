@@ -31,6 +31,8 @@ export interface Capabilities {
   backup_jobs?: boolean
   /** Restoring from a backup (`/restore`): configuration, database, recordings, pictures. */
   restore?: boolean
+  /** rclone works on the server: backups to online services (Google Drive, OneDrive…) configured from the interface (`/rclone`). */
+  rclone?: boolean
   /** Backups of other RustNVR are received (`/vault`); their videos are read-only cameras. */
   vault?: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
@@ -1458,6 +1460,13 @@ export type BackupTarget =
       /** Code of the origin given by the receiver; sent only to change it, never given back. */
       token?: string | null
     }
+  | {
+      type: 'rclone'
+      /** Name of the online service (`GET /rclone`), without `:`. */
+      remote: string
+      /** Folder in it (empty: its root). */
+      path?: string
+    }
 
 /** What a backup job saves. */
 export interface BackupContents {
@@ -1572,6 +1581,48 @@ export interface VaultOrigin {
   last_received_ms: number | null
   /** Cameras received (`<origin>__<camera>`). */
   cameras: string[]
+}
+
+/** GET /api/v1/rclone: rclone and its online services (never a secret). */
+export interface RcloneView {
+  /** rclone works on the server. */
+  available: boolean
+  /** Why the services cannot be used now. */
+  problem: string | null
+  remotes: { name: string; type: string }[]
+}
+
+/** A type of service rclone knows (`GET /rclone/providers`). */
+export interface RcloneProvider {
+  name: string
+  /** English, rclone's words. */
+  description: string
+}
+
+/** A question of rclone's configuration conversation. */
+export interface RcloneQuestion {
+  name: string
+  /** English, rclone's words (empty for `oauth`). */
+  help: string
+  /** `oauth`: an authorization in the browser (`/rclone/remotes/{name}/authorize`). */
+  kind: 'text' | 'password' | 'bool' | 'choice' | 'oauth'
+  /** Value proposed (never a password). */
+  default: string
+  examples: { value: string; help: string }[]
+  required: boolean
+  /** Only the examples are accepted. */
+  exclusive: boolean
+  advanced: boolean
+}
+
+/** Where a configuration conversation is. */
+export interface RcloneStep {
+  /** Given back with the answer. */
+  state: string
+  question: RcloneQuestion | null
+  /** Why the last answer was refused: the same question is asked again. */
+  error: string | null
+  done: boolean
 }
 
 /** GET /api/v1/vault: receiving the backups of other RustNVR. */

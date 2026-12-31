@@ -513,7 +513,7 @@ export function BackupSettings() {
       : null
   return (
     <div className="space-y-8 px-5 py-4">
-      {capabilities?.backup_jobs && <BackupJobs blocked={blocked} restore={capabilities.restore ?? false} />}
+      {capabilities?.backup_jobs && <BackupJobs blocked={blocked} restore={capabilities.restore ?? false} rclone={capabilities.rclone ?? false} />}
       <CreateBackup blocked={blocked} />
       {!capabilities?.backup_jobs && <AutoBackup blocked={blocked} />}
       <RestoreBackup blocked={blocked} />

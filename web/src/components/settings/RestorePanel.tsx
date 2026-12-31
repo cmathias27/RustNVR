@@ -6,7 +6,7 @@ import { formatBytes, formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { BackupPreview, RestoreCatalog, RestoreProgress } from '../../types/api'
 import { Button } from '../ui/Button'
-import { TargetFields, emptyTarget, targetOf, targetProblem, type TargetDraft } from './BackupJobEditor'
+import { TargetFields, emptyTarget, targetOf, targetProblem, type RcloneChoice, type TargetDraft } from './BackupJobEditor'
 import { ConfigPreview } from './BackupSettings'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
@@ -15,7 +15,7 @@ const checkCls = 'size-4 accent-accent'
 const POLL_MS = 2_000
 
 /** Where a backup is, and what opens it (a backup that is not a job of this installation). */
-function OpenForm({ destinations, onOpened }: { destinations: string[]; onOpened: (c: RestoreCatalog) => void }) {
+function OpenForm({ destinations, remotes, onOpened }: { destinations: string[]; remotes: RcloneChoice; onOpened: (c: RestoreCatalog) => void }) {
   const [d, setD] = useState<TargetDraft>(emptyTarget)
   const [origin, setOrigin] = useState('')
   const [access, setAccess] = useState<'passphrase' | 'code'>('passphrase')
@@ -53,7 +53,7 @@ function OpenForm({ destinations, onOpened }: { destinations: string[]; onOpened
           : null)
   return (
     <div className="space-y-3">
-      <TargetFields d={d} set={set} destinations={destinations} />
+      <TargetFields d={d} set={set} destinations={destinations} remotes={remotes} />
       <label className="block text-sm">
         {t('restore.origin')}
         <input className={inputCls} value={origin} placeholder={t('restore.originPlaceholder')} onChange={(e) => setOrigin(e.target.value.toLowerCase())} />
@@ -337,7 +337,7 @@ function CatalogView({ catalog }: { catalog: RestoreCatalog }) {
 }
 
 /** Restoring from a backup: a job of this installation (`job`), or a backup described by hand. */
-export function RestorePanel({ job, destinations, onClose }: { job: { id: string; name: string } | null; destinations: string[]; onClose: () => void }) {
+export function RestorePanel({ job, destinations, remotes, onClose }: { job: { id: string; name: string } | null; destinations: string[]; remotes: RcloneChoice; onClose: () => void }) {
   const [catalog, setCatalog] = useState<RestoreCatalog | null>(null)
   const [error, setError] = useState<string | null>(null)
   const jobId = job?.id ?? null
@@ -367,7 +367,7 @@ export function RestorePanel({ job, destinations, onClose }: { job: { id: string
           {t('restore.close')}
         </Button>
       </div>
-      {catalog ? <CatalogView catalog={catalog} /> : opening ? <p className="text-sm text-muted">{t('restore.opening')}</p> : !job && <OpenForm destinations={destinations} onOpened={setCatalog} />}
+      {catalog ? <CatalogView catalog={catalog} /> : opening ? <p className="text-sm text-muted">{t('restore.opening')}</p> : !job && <OpenForm destinations={destinations} remotes={remotes} onOpened={setCatalog} />}
       {error && <p className="text-sm text-err">{error}</p>}
     </div>
   )

@@ -78,6 +78,9 @@ import type {
   VaultCode,
   VaultOriginInput,
   VaultView,
+  RcloneProvider,
+  RcloneStep,
+  RcloneView,
   Webhook,
   WebhookTestResult,
 } from '../types/api'
@@ -490,6 +493,19 @@ export const runRestore = (input: RestoreRunInput) => apiSend<RestoreState>('POS
 export const getRestoreState = () => apiGet<RestoreState>('/restore/status')
 export const cancelRestore = () => apiSend<RestoreState>('POST', '/restore/cancel')
 export const closeRestore = () => apiSend<RestoreState>('POST', '/restore/close')
+// Online services of rclone (administrators): rclone answers within its 30 s.
+const rcloneRemote = (name: string) => `/rclone/remotes/${encodeURIComponent(name)}`
+export const getRclone = () => apiGet<RcloneView>('/rclone', 45_000)
+export const getRcloneProviders = () => apiGet<RcloneProvider[]>('/rclone/providers', 45_000)
+export const createRcloneRemote = (name: string, type: string) => apiSend<RcloneStep>('POST', '/rclone/remotes', { name, type }, 70_000)
+export const answerRclone = (name: string, state: string, result: string) =>
+  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/answer`, { state, result }, 70_000)
+export const deleteRcloneRemote = (name: string) => apiSend<RcloneView>('DELETE', rcloneRemote(name), undefined, 45_000)
+export const testRcloneRemote = (name: string) => apiSend<{ type: string; free_bytes: number | null }>('POST', `${rcloneRemote(name)}/test`, undefined, 70_000)
+export const startRcloneAuthorize = (name: string) => apiSend<{ url: string }>('POST', `${rcloneRemote(name)}/authorize`, undefined, 45_000)
+export const finishRcloneAuthorize = (name: string, state: string, address: string) =>
+  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/authorize/finish`, { state, address }, 130_000)
+export const cancelRcloneAuthorize = (name: string) => apiSend<void>('DELETE', `${rcloneRemote(name)}/authorize`, undefined, 15_000)
 // Receiving the backups of other RustNVR (administrators).
 const vaultOrigin = (id: string) => `/vault/origins/${encodeURIComponent(id)}`
 export const getVault = () => apiGet<VaultView>('/vault', 30_000)
