@@ -27,6 +27,7 @@ mod turning;
 mod unrecognized;
 mod updates;
 mod usb;
+mod vault;
 mod webhooks;
 
 use crate::{camera_store, storage_store};
@@ -209,6 +210,7 @@ impl Storage {
             root: self.local_dir.clone(),
             require_mount: false,
             managed: false,
+            received: false,
             retention: self.local_retention,
             remote: None,
             upload: None,
@@ -219,6 +221,7 @@ impl Storage {
             root: d.path.clone(),
             require_mount: d.require_mount,
             managed: d.managed,
+            received: false,
             retention: d.retention(),
             remote: d.remote.clone(),
             upload: None,
@@ -517,6 +520,7 @@ impl State {
                     } else {
                         Vec::new()
                     },
+                    received_from: None,
                     motion_enabled: self.motion.get(&cam.id).is_some_and(|m| m.enabled),
                     motion_camera_only: self
                         .motion
@@ -600,6 +604,8 @@ struct Shared {
     config_file: Option<PathBuf>,
     /// The backup jobs (Paramètres → Sauvegarde).
     backup_jobs: backup_jobs::BackupJobs,
+    /// The receiver of the backups of other RustNVR.
+    vault: vault::Vault,
     /// Automatic backups of the configuration.
     auto_backup: autobackup::AutoBackups,
     mqtt: tokio::sync::Mutex<MqttRuntime>,
@@ -696,20 +702,30 @@ impl Shared {
             .clone()
     }
 
-    /// Destinations for the API, with the upload state of remote ones.
+    /// Destinations for the API, with the upload state of remote ones, and
+    /// those of the backups received (hidden from the storage settings).
     fn destination_infos(&self, state: &State) -> Vec<DestinationInfo> {
         let status = self.upload_status.lock().unwrap_or_else(|e| e.into_inner());
         let mut infos = state.storage.infos();
         for i in &mut infos {
             i.upload = status.get(&i.id).cloned();
         }
+        infos.extend(self.vault.destination_infos());
         infos
+    }
+
+    /// Cameras for the API: those of this server, then those received from
+    /// other RustNVR (read-only).
+    fn camera_sources(&self, state: &State) -> Vec<CameraSource> {
+        let mut cameras = state.sources();
+        cameras.extend(self.vault.camera_sources());
+        cameras
     }
 
     fn publish(&self, state: &State) {
         if let Some(api) = self.api.get() {
             api.set_detection_paused(self.engine.detection_paused.load(Ordering::Relaxed));
-            api.set_cameras(state.sources());
+            api.set_cameras(self.camera_sources(state));
             api.set_destinations(self.destination_infos(state));
         }
         let _ = self.engine.events.send(NvrEvent::CamerasChanged);
@@ -969,6 +985,7 @@ impl Nvr {
             config_file: config.config_file.clone(),
             // First: it may take the automatic backup over.
             backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
+            vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
             managed_settings_file: config.managed_settings_file.clone(),
@@ -1025,6 +1042,7 @@ impl Nvr {
             tokio::spawn(event_clips::run(shared.clone(), cancel.child_token())),
             tokio::spawn(autobackup::run(shared.clone(), cancel.child_token())),
             tokio::spawn(backup_jobs::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(vault::run(shared.clone(), cancel.child_token())),
         ];
         if let Some(db) = &database {
             background.push(tokio::spawn(index::run_indexer(
@@ -2433,6 +2451,50 @@ impl NvrControl for Controller {
         })
     }
 
+    fn vault(&self) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { Ok(vault::view(&self.0).await) })
+    }
+
+    fn set_vault(
+        &self,
+        input: rustnvr_api::VaultInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { vault::set(&self.0, input).await })
+    }
+
+    fn save_vault_origin(
+        &self,
+        id: Option<String>,
+        input: rustnvr_api::VaultOriginInput,
+    ) -> BoxFuture<'_, Result<(rustnvr_api::VaultView, Option<rustnvr_api::VaultCode>), ControlError>>
+    {
+        Box::pin(async move { vault::save_origin(&self.0, id, input).await })
+    }
+
+    fn vault_origin_code(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultCode, ControlError>> {
+        Box::pin(async move { vault::origin_code(&self.0, id).await })
+    }
+
+    fn delete_vault_origin(
+        &self,
+        id: String,
+        files: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { vault::delete_origin(&self.0, id, files).await })
+    }
+
+    fn vault_received(
+        &self,
+        origin: String,
+        path: String,
+        file: std::path::PathBuf,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move { vault::received(&self.0, origin, path, file).await })
+    }
+
     fn run_auto_backup(&self) -> BoxFuture<'_, Result<rustnvr_api::AutoBackupRun, ControlError>> {
         Box::pin(async move {
             let run = autobackup::run_now(&self.0).await;
@@ -2650,7 +2712,10 @@ async fn start_web(
     }
     let (sources, destinations) = {
         let state = shared.state.lock().await;
-        (state.sources(), shared.destination_infos(&state))
+        (
+            shared.camera_sources(&state),
+            shared.destination_infos(&state),
+        )
     };
     let config_auth = auth.clone();
     let state = ApiState::new(
@@ -2661,6 +2726,7 @@ async fn start_web(
         LiveSettings::from(&config.live),
     );
     state.set_destinations(destinations);
+    state.set_vault(shared.vault.receiver());
     state.set_detection_paused(shared.engine.detection_paused.load(Ordering::Relaxed));
     if let Some(db) = &shared.database {
         state.set_database(db.clone());

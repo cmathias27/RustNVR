@@ -421,6 +421,34 @@ pub trait NvrControl: Send + Sync {
         &self,
         passphrase: String,
     ) -> BoxFuture<'_, Result<BackupRecovery, ControlError>>;
+    /// The receiver of backups: settings and origins.
+    fn vault(&self) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// Stores whether backups are received, and where.
+    fn set_vault(&self, input: VaultInput) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// Adds an origin (`id` `None`, taken from `input.id`) or changes origin
+    /// `id`; a new origin gets its pairing code, given here only.
+    fn save_vault_origin(
+        &self,
+        id: Option<String>,
+        input: VaultOriginInput,
+    ) -> BoxFuture<'_, Result<(VaultView, Option<VaultCode>), ControlError>>;
+    /// A new pairing code for origin `id` (the previous one stops working).
+    fn vault_origin_code(&self, id: String) -> BoxFuture<'_, Result<VaultCode, ControlError>>;
+    /// Removes origin `id`, and its files when `files`.
+    fn delete_vault_origin(
+        &self,
+        id: String,
+        files: bool,
+    ) -> BoxFuture<'_, Result<VaultView, ControlError>>;
+    /// A file `path` (as the sender names it) of `origin` was received and
+    /// written at `file`: indexed (segment), imported (events), cameras
+    /// refreshed (manifest). Never notified to anyone.
+    fn vault_received(
+        &self,
+        origin: String,
+        path: String,
+        file: std::path::PathBuf,
+    ) -> BoxFuture<'_, ()>;
     /// The presets of a motorised camera (ONVIF PTZ); fails when the camera
     /// has no ONVIF service configured or announces no PTZ.
     fn ptz_presets(&self, camera: String) -> BoxFuture<'_, Result<Vec<PtzPreset>, ControlError>>;
@@ -1146,6 +1174,94 @@ pub struct BackupRecovery {
     pub recovery_code: String,
     /// Where the backups are.
     pub targets: Vec<String>,
+}
+
+/// The receiver of backups (`GET /api/v1/vault`).
+#[derive(Clone, Debug, Serialize)]
+pub struct VaultView {
+    /// Receiving backups from other RustNVR.
+    pub enabled: bool,
+    /// Folder written to (absolute).
+    pub dir: String,
+    /// Default folder (`<data_dir>/received`).
+    pub default_dir: String,
+    /// The origins allowed to send.
+    pub origins: Vec<VaultOriginView>,
+}
+
+/// One origin of the receiver, as shown (never its code).
+#[derive(Clone, Debug, Serialize)]
+pub struct VaultOriginView {
+    /// Identifier (`[a-z0-9-]`).
+    pub id: String,
+    /// Name shown.
+    pub name: String,
+    /// Quota (GB).
+    pub quota_gb: Option<u64>,
+    /// Deletions of files younger than this many days are refused.
+    pub min_keep_days: Option<u32>,
+    /// Files older than this many days are deleted by the receiver.
+    pub max_keep_days: Option<u32>,
+    /// The videos are shown (read-only cameras).
+    pub show: bool,
+    /// Bytes received and kept.
+    pub bytes: u64,
+    /// Last file received (milliseconds since the Unix epoch).
+    pub last_received_ms: Option<i64>,
+    /// Cameras received (`<origin>__<camera>`).
+    pub cameras: Vec<String>,
+}
+
+/// `PUT /api/v1/vault` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultInput {
+    /// Receiving enabled.
+    pub enabled: bool,
+    /// Folder (absolute); absent or empty: the default one.
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
+/// `POST /api/v1/vault/origins` and `PUT …/{id}` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultOriginInput {
+    /// Identifier (creation only).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Name shown.
+    pub name: String,
+    /// Quota (GB).
+    #[serde(default)]
+    pub quota_gb: Option<u64>,
+    /// Deletions of younger files refused (days).
+    #[serde(default)]
+    pub min_keep_days: Option<u32>,
+    /// Older files deleted by the receiver (days).
+    #[serde(default)]
+    pub max_keep_days: Option<u32>,
+    /// Show the videos.
+    #[serde(default)]
+    pub show: bool,
+}
+
+/// The pairing code of an origin, given once (`POST /vault/origins`,
+/// `POST /vault/origins/{id}/code`).
+#[derive(Clone, Serialize)]
+pub struct VaultCode {
+    /// Identifier of the origin.
+    pub origin: String,
+    /// The code (`rnvr1.<origin>.<secret>`): the token of the origin.
+    pub code: String,
+}
+
+impl std::fmt::Debug for VaultCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultCode")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One automatic backup.

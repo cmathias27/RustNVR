@@ -426,6 +426,14 @@ pub struct Database {
     thumbnails: PathBuf,
 }
 
+/// The file of thumbnail `t` (relative to `root`) when it belongs to this
+/// server: an absolute path is the picture of a received backup, kept by its
+/// folder, never deleted with the event.
+fn own_thumbnail(root: &Path, t: &str) -> Option<PathBuf> {
+    let p = Path::new(t);
+    (!p.is_absolute()).then(|| root.join(p))
+}
+
 fn event_from_row(row: &SqliteRow) -> Result<DetectionEvent, DbError> {
     let camera: String = row.try_get("camera")?;
     let zones: String = row.try_get("zones")?;
@@ -650,6 +658,51 @@ impl Database {
         rows.iter().map(event_from_row).collect()
     }
 
+    /// Replaces the events of `camera` that started in `[from_ms, to_ms)`
+    /// with `events`, each with the absolute path of its picture: the events
+    /// of a day received from another RustNVR. They get identifiers of this
+    /// database (journeys are left out: they name events of the sender).
+    /// Nothing is published: received events never notify.
+    pub async fn replace_received_events(
+        &self,
+        camera: &CameraId,
+        from_ms: i64,
+        to_ms: i64,
+        events: &[(DetectionEvent, Option<PathBuf>)],
+    ) -> Result<u64, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM events WHERE camera = ? AND start_ms >= ? AND start_ms < ?")
+            .bind(camera.as_str())
+            .bind(from_ms)
+            .bind(to_ms)
+            .execute(&mut *tx)
+            .await?;
+        let mut n = 0;
+        for (e, picture) in events {
+            if e.start_ms < from_ms || e.start_ms >= to_ms {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO events (camera, kind, start_ms, end_ms, score, zones, objects, thumbnail, description) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(camera.as_str())
+            .bind(e.kind.as_str())
+            .bind(e.start_ms)
+            .bind(e.end_ms.unwrap_or(e.start_ms))
+            .bind(f64::from(e.score))
+            .bind(serde_json::to_string(&e.zones)?)
+            .bind(serde_json::to_string(&e.objects)?)
+            .bind(picture.as_ref().and_then(|p| p.to_str()))
+            .bind(e.description.as_deref())
+            .execute(&mut *tx)
+            .await?;
+            n += 1;
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
     /// Deletes the events that started before `before_ms`, with their
     /// thumbnails; returns how many were deleted.
     pub async fn delete_events_before(&self, before_ms: i64) -> Result<u64, DbError> {
@@ -668,7 +721,9 @@ impl Database {
         let root = self.thumbnails.clone();
         tokio::task::spawn_blocking(move || {
             for t in thumbnails {
-                let _ = std::fs::remove_file(root.join(t));
+                if let Some(path) = own_thumbnail(&root, &t) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         })
         .await
@@ -714,8 +769,7 @@ impl Database {
             }
         }
         tx.commit().await?;
-        if let Some(t) = thumbnail {
-            let path = self.thumbnails.join(t);
+        if let Some(path) = thumbnail.and_then(|t| own_thumbnail(&self.thumbnails, &t)) {
             let _ = tokio::fs::remove_file(path).await;
         }
         Ok(EventDeletion::Deleted)
@@ -791,7 +845,9 @@ impl Database {
         let root = self.thumbnails.clone();
         tokio::task::spawn_blocking(move || {
             for t in thumbnails {
-                let _ = std::fs::remove_file(root.join(t));
+                if let Some(path) = own_thumbnail(&root, &t) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         })
         .await
@@ -2143,6 +2199,87 @@ impl Database {
 mod tests {
     use super::*;
     use rustnvr_core::MotionZone;
+
+    #[tokio::test]
+    async fn received_events_replace_a_day_and_keep_their_pictures() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let db = Database::open(dir.path()).await.expect("open");
+        let here = CameraId::new("maison__jardin").expect("id");
+        let local = CameraId::new("jardin").expect("id");
+        // A local event with the same identifier as the sender's.
+        let mine = db
+            .start_event(&local, EventKind::Motion, 10_000, 0.1, &[])
+            .await
+            .expect("start");
+        let received = |id: i64, start: i64| DetectionEvent {
+            id,
+            camera: local.clone(),
+            kind: EventKind::Motion,
+            start_ms: start,
+            end_ms: Some(start + 5_000),
+            score: 0.4,
+            zones: vec!["Allée".into()],
+            has_thumbnail: true,
+            objects: Vec::new(),
+            journey: Some(id),
+            description: None,
+        };
+        let picture = dir
+            .path()
+            .join("received/maison/images/thumbnails/jardin/1.jpg");
+        std::fs::create_dir_all(picture.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&picture, b"jpeg").expect("write");
+        let day = 86_400_000;
+        let n = db
+            .replace_received_events(
+                &here,
+                0,
+                day,
+                &[
+                    (received(mine.id, 20_000), Some(picture.clone())),
+                    (received(2, 30_000), None),
+                    // Another day: left out.
+                    (received(3, day + 1), None),
+                ],
+            )
+            .await
+            .expect("replace");
+        assert_eq!(n, 2);
+        let filter = |camera: &CameraId| EventFilter {
+            camera: Some(camera.clone()),
+            from_ms: 0,
+            to_ms: 2 * day,
+            limit: 100,
+            ..Default::default()
+        };
+        let got = db.events(&filter(&here)).await.expect("events");
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|e| e.camera == here && e.journey.is_none()));
+        let with_picture = got.iter().find(|e| e.start_ms == 20_000).expect("event");
+        assert_eq!(
+            db.thumbnail_path(with_picture.id).await.expect("path"),
+            Some(picture.clone())
+        );
+        // The local event is untouched.
+        assert_eq!(db.events(&filter(&local)).await.expect("events").len(), 1);
+        // The same day again: replaced, not added.
+        db.replace_received_events(&here, 0, day, &[(received(9, 40_000), None)])
+            .await
+            .expect("replace");
+        let got = db.events(&filter(&here)).await.expect("events");
+        assert_eq!(got.iter().map(|e| e.start_ms).collect::<Vec<_>>(), [40_000]);
+        // The retention of the events never deletes a received picture.
+        db.replace_received_events(
+            &here,
+            0,
+            day,
+            &[(received(1, 20_000), Some(picture.clone()))],
+        )
+        .await
+        .expect("replace");
+        db.delete_events_before(i64::MAX).await.expect("purge");
+        assert!(picture.is_file());
+    }
 
     #[tokio::test]
     async fn backup_ledger() {

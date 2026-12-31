@@ -47,6 +47,7 @@ pub mod tls;
 pub mod totp;
 pub mod transcode;
 mod usage;
+mod vault;
 pub mod whats_new;
 mod ws;
 
@@ -57,13 +58,18 @@ pub use control::{
     CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, CoralView,
     DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
     ReplayPicture, ReplayResult, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView,
-    SpeechStatus, StreamInput, VisionModelsInput, VisionModelsView, WebhookTestResult,
+    SpeechStatus, StreamInput, VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView,
+    VisionModelsInput, VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;
 pub use sounds::SoundInfo;
 pub use state::{ApiState, CameraEditInfo, CameraSource, DestinationInfo, StreamSource};
 pub use transcode::LiveSettings;
+pub use vault::{
+    ReceiverOrigin, TOMBSTONES, Tombstone, VaultReceiver, file_time_ms, new_code,
+    received_camera_id,
+};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

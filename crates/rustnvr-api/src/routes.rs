@@ -123,6 +123,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
         backup_jobs: state.control.get().is_some() && state.database.get().is_some(),
+        vault: state.control.get().is_some() && state.database.get().is_some(),
         ptz: state.control.get().is_some(),
         talk: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
@@ -948,6 +949,21 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/backups/jobs/{id}/test", post(crate::backup::test_job))
         .route("/backups/recovery", post(crate::backup::recovery))
+        .route("/vault", get(crate::vault::view).put(crate::vault::set))
+        .route("/vault/origins", post(crate::vault::create_origin))
+        .route(
+            "/vault/origins/{id}",
+            axum::routing::put(crate::vault::update_origin).delete(crate::vault::delete_origin),
+        )
+        .route("/vault/origins/{id}/code", post(crate::vault::origin_code))
+        .route("/vault/{origin}/list", get(crate::vault::list))
+        .route("/vault/{origin}/free", get(crate::vault::free))
+        .route(
+            "/vault/{origin}/file/{*path}",
+            get(crate::vault::get_file)
+                .put(crate::vault::put_file)
+                .delete(crate::vault::delete_file),
+        )
         .route(
             "/protected",
             get(crate::protect::list).post(crate::protect::protect),

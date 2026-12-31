@@ -63,6 +63,8 @@ pub struct CameraSource {
     pub recorders: Vec<Arc<RecorderMetrics>>,
     /// Destinations this camera records to (empty when recording is disabled).
     pub record_destinations: Vec<String>,
+    /// The origin this received camera is a copy of (`None`: a local camera).
+    pub received_from: Option<String>,
     /// Continuous or motion-triggered recording.
     pub record_mode: RecordMode,
     /// Per-camera retention.
@@ -107,6 +109,8 @@ pub struct DestinationInfo {
     pub require_mount: bool,
     /// Added from the interface (editable).
     pub managed: bool,
+    /// A backup received from another RustNVR (read-only consultation).
+    pub received: bool,
     /// Retention limits.
     pub retention: RetentionConfig,
     /// S3 or SFTP upload settings (the root is then the local outbox).
@@ -267,6 +271,8 @@ pub struct ApiState {
     mcp: RwLock<rustnvr_core::config::McpConfig>,
     /// Pictures being made for the MCP server (FFmpeg): a few at a time.
     pub(crate) mcp_pictures: tokio::sync::Semaphore,
+    /// The receiver of backups ([`ApiState::set_vault`]).
+    pub(crate) vault: crate::vault::SharedVault,
 }
 
 impl ApiState {
@@ -286,6 +292,7 @@ impl ApiState {
                 root: recordings_dir.clone(),
                 require_mount: false,
                 managed: false,
+                received: false,
                 retention: RetentionConfig::default(),
                 remote: None,
                 upload: None,
@@ -343,6 +350,7 @@ impl ApiState {
             detection_paused: std::sync::atomic::AtomicBool::new(false),
             mcp: RwLock::new(rustnvr_core::config::McpConfig::default()),
             mcp_pictures: tokio::sync::Semaphore::new(crate::mcp::MAX_PICTURES),
+            vault: crate::vault::SharedVault::default(),
         })
     }
 
@@ -805,6 +813,15 @@ impl ApiState {
             .clone()
     }
 
+    /// The storage destinations of this server: [`Self::destinations`]
+    /// without those of the backups received from other RustNVR (never in
+    /// the storage figures or settings).
+    pub fn local_destinations(&self) -> Vec<DestinationInfo> {
+        let mut all = self.destinations();
+        all.retain(|d| !d.received);
+        all
+    }
+
     /// Records the destination used by default (`storage.default_destination`).
     pub fn set_default_destination(&self, id: String) {
         *self
@@ -997,6 +1014,7 @@ impl ApiState {
             record_audio: c.record_audio,
             privacy_masks: c.privacy_masks.clone(),
             ptz: c.ptz,
+            received_from: c.received_from.clone(),
             audio: None,
             // Totals over all destinations.
             recorder: (!c.recorders.is_empty()).then(|| {

@@ -18,7 +18,7 @@ use rustnvr_core::MotionSettings;
 use rustnvr_core::config::{
     AutoBackupConfig, Config, MANAGED_AI_FILE, MANAGED_BACKUP_FILE, MANAGED_BACKUP_JOBS_FILE,
     MANAGED_CAMERAS_FILE, MANAGED_MCP_FILE, MANAGED_MQTT_FILE, MANAGED_SETTINGS_FILE,
-    MANAGED_STORAGE_FILE, MANAGED_UPDATES_FILE, MANAGED_WEBHOOKS_FILE,
+    MANAGED_STORAGE_FILE, MANAGED_UPDATES_FILE, MANAGED_VAULT_FILE, MANAGED_WEBHOOKS_FILE,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ pub const MIN_PASSPHRASE: usize = 8;
 /// Name under which the configuration file is stored, whatever its real name.
 pub const CONFIG_FILE: &str = "config.toml";
 /// Files of a backup, in this order; nothing else is ever written back.
-pub const FILES: [&str; 11] = [
+pub const FILES: [&str; 12] = [
     CONFIG_FILE,
     MANAGED_CAMERAS_FILE,
     MANAGED_STORAGE_FILE,
@@ -48,6 +48,7 @@ pub const FILES: [&str; 11] = [
     MANAGED_BACKUP_FILE,
     MANAGED_MCP_FILE,
     MANAGED_BACKUP_JOBS_FILE,
+    MANAGED_VAULT_FILE,
 ];
 
 /// Content of a backup.

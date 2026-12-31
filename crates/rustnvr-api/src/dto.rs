@@ -59,6 +59,9 @@ pub struct CapabilitiesDto {
     /// Backup jobs (`/backups`): recordings, pictures, database and
     /// configuration copied to a folder or an S3 bucket.
     pub backup_jobs: bool,
+    /// Backups of other RustNVR are received (`/vault`), and their videos
+    /// consulted as read-only cameras.
+    pub vault: bool,
     /// Pan, tilt, zoom and presets of motorised cameras (ONVIF PTZ,
     /// `/cameras/{id}/ptz`), for the cameras with `ptz: true`.
     pub ptz: bool,
@@ -385,6 +388,9 @@ pub struct CameraDto {
     /// An ONVIF service is configured: the interface offers pan, tilt, zoom
     /// and presets (`GET /cameras/{id}/ptz` says whether the camera has them).
     pub ptz: bool,
+    /// A copy received from another RustNVR (name of its origin): read-only,
+    /// no live view, no detection, no recording here.
+    pub received_from: Option<String>,
 }
 
 /// Motion detection state of a camera.
