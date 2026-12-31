@@ -1,0 +1,19 @@
+[package]
+name = "rustnvr-backup"
+description = "RustNVR backups: encrypted and compressed copies of recordings, pictures and settings sent to a folder or S3-compatible storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = "0.6.0"
+base64.workspace = true
+ring = "0.17"
+serde.workspace = true
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+
+[lints]
+workspace = true
