@@ -3,7 +3,7 @@
 use super::guard::{GroupCount, RECENT_DAYS, allowed_deletes, group_of};
 use super::paths::{
     MANIFEST, config_path, database_path, events_path, image_path, parse_video_path,
-    segment_start_ms, video_path, with_origin,
+    segment_start_ms, strip_suffix, video_path, with_origin, without_origin,
 };
 use super::plan::{in_window, next_window_start, window_start};
 use super::rate::RateLimit;
@@ -37,6 +37,9 @@ const MAX_RETRY: Duration = Duration::from_secs(1_800);
 const DELETES_PER_PASS: u32 = if cfg!(test) { 3 } else { 5_000 };
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
+/// Files failing in a row beyond which a pass stops: the target is likely
+/// down, even when its errors do not say so.
+const MAX_FAILURES_IN_ROW: u32 = if cfg!(test) { 3 } else { 20 };
 /// Names of the automatic backups of the configuration made before the
 /// backup jobs, at the root of the target (kept for the job that took them
 /// over).
@@ -83,6 +86,9 @@ pub struct JobHandle {
     segments: mpsc::Sender<(String, PathBuf)>,
     commands: mpsc::Sender<Command>,
     missed: Arc<AtomicBool>,
+    /// The next full pass compares the ledger with the disk (deletions of
+    /// the retention may have been missed).
+    reconcile: Arc<AtomicBool>,
     status: watch::Receiver<JobStatus>,
     /// Follows the retention of the server (deletions recorded at once).
     follows: bool,
@@ -299,10 +305,17 @@ struct Job {
     worker: Worker,
     status: watch::Sender<JobStatus>,
     missed: Arc<AtomicBool>,
+    reconcile: Arc<AtomicBool>,
     manifest_ok: bool,
     confirmed: bool,
     /// Bytes sent during the current pass.
     pass_bytes: u64,
+    /// Files of the current pass that could not be sent (skipped).
+    file_failures: u64,
+    /// The first reason of those.
+    first_file_error: Option<String>,
+    /// Files failing in a row, up to [`MAX_FAILURES_IN_ROW`].
+    failures_in_row: u32,
 }
 
 impl JobHandle {
@@ -322,6 +335,7 @@ impl JobHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let (status_tx, status_rx) = watch::channel(JobStatus::default());
         let missed = Arc::new(AtomicBool::new(false));
+        let reconcile = Arc::new(AtomicBool::new(false));
         let follows =
             spec.config.retention == BackupRetention::Follow && spec.config.contents.videos;
         let origin = spec.origin.clone();
@@ -334,9 +348,13 @@ impl JobHandle {
             worker,
             status: status_tx,
             missed: missed.clone(),
+            reconcile: reconcile.clone(),
             manifest_ok: false,
             confirmed: false,
             pass_bytes: 0,
+            file_failures: 0,
+            first_file_error: None,
+            failures_in_row: 0,
         };
         let cancel = cancel.child_token();
         let task = tokio::spawn(job.run(seg_rx, cmd_rx, cancel.clone()));
@@ -346,6 +364,7 @@ impl JobHandle {
             segments: seg_tx,
             commands: cmd_tx,
             missed,
+            reconcile,
             status: status_rx,
             follows,
             origin,
@@ -380,8 +399,10 @@ impl JobHandle {
         }
     }
 
-    /// Events were missed: the next pass compares everything.
+    /// Events were missed: the next pass compares everything, and the
+    /// ledger with the disk (a deletion of the retention may be among them).
     pub fn missed_events(&self) {
+        self.reconcile.store(true, Ordering::Relaxed);
         self.missed.store(true, Ordering::Relaxed);
     }
 
@@ -648,6 +669,9 @@ impl Job {
     ) -> Result<bool, TargetError> {
         self.update(|s| s.running = true);
         self.pass_bytes = 0;
+        self.file_failures = 0;
+        self.first_file_error = None;
+        self.failures_in_row = 0;
         let started = Instant::now();
         let result = self.pass_steps(full, forced, offered).await;
         let totals = self
@@ -660,7 +684,14 @@ impl Job {
         let secs = started.elapsed().as_secs_f64().max(0.001);
         let rate = (self.pass_bytes as f64 / secs) as u64;
         let at = now_ms();
+        // Files skipped: the pass went on, but it is not a success (the
+        // alert comes when none succeeds for long).
         let outcome = match &result {
+            Ok(_) if self.file_failures > 0 => Some(format!(
+                "{} fichier(s) non envoyé(s), repris à la prochaine passe : {}",
+                self.file_failures,
+                self.first_file_error.as_deref().unwrap_or("")
+            )),
             Ok(_) => None,
             Err(e) => Some(e.message.clone()),
         };
@@ -699,6 +730,16 @@ impl Job {
             ));
         }
         self.manifest().await?;
+        let follows = c.retention == BackupRetention::Follow && c.contents.videos;
+        if full
+            && !c.legacy
+            && (c.contents.videos || c.contents.images || c.contents.database)
+            && self.rebuild_ledger().await?
+            && follows
+        {
+            // Files sent before whose recording is gone: deleted too.
+            self.reconcile.store(true, Ordering::Relaxed);
+        }
         if c.contents.config {
             self.config_step().await?;
         }
@@ -715,8 +756,164 @@ impl Job {
         if c.contents.images && self.still_in_window(forced) {
             self.images_step().await?;
         }
+        if full
+            && follows
+            && self.reconcile.swap(false, Ordering::Relaxed)
+            && let Err(e) = self.queue_missing_follow_deletes().await
+        {
+            self.reconcile.store(true, Ordering::Relaxed);
+            return Err(e);
+        }
         self.deletions().await?;
         Ok(complete)
+    }
+
+    /// A file could not be sent: skipped and counted, the pass goes on;
+    /// `Err` when the target itself is unavailable or too many files failed
+    /// in a row (the pass stops).
+    fn file_failed(&mut self, file: &str, e: TargetError) -> Result<(), TargetError> {
+        if e.kind == TargetErrorKind::Unavailable {
+            return Err(e);
+        }
+        self.file_failures += 1;
+        self.failures_in_row += 1;
+        tracing::warn!(job = %self.spec.id, file = %file, error = %e.message, "backup: file skipped");
+        if self.first_file_error.is_none() {
+            self.first_file_error = Some(e.message.clone());
+        }
+        if self.failures_in_row >= MAX_FAILURES_IN_ROW {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// A file was sent: the failures in a row start again.
+    fn file_sent(&mut self) {
+        self.failures_in_row = 0;
+    }
+
+    /// An empty ledger (a new job, a database restored, another target)
+    /// rebuilt from what the target holds under the origin: those files are
+    /// not sent again, and come under the retention. Whether it did.
+    async fn rebuild_ledger(&self) -> Result<bool, TargetError> {
+        let prefix = self.origin_prefix();
+        let (files, _) = self.ledger.totals(&prefix).await.map_err(other)?;
+        if files > 0 {
+            return Ok(false);
+        }
+        let listed = self.target.list(&prefix).await?;
+        if listed.is_empty() {
+            return Ok(false);
+        }
+        let roots: HashMap<String, PathBuf> = self.sources.image_roots().into_iter().collect();
+        let now = now_ms();
+        // (remote path, remote bytes, start, local picture)
+        let mut found: Vec<(String, u64, Option<i64>, Option<PathBuf>)> = Vec::new();
+        for e in listed {
+            let Some(rel) = without_origin(&self.spec.origin, &e.path) else {
+                continue;
+            };
+            if rel == MANIFEST || rel.starts_with("config/") {
+                continue;
+            }
+            if let Some((.., start)) = parse_video_path(rel) {
+                found.push((e.path, e.bytes, Some(start), None));
+            } else if let Some((kind, pic)) =
+                rel.strip_prefix("images/").and_then(|r| r.split_once('/'))
+            {
+                // The ledger keeps the size of the local picture: the
+                // pictures step compares it.
+                let local = roots.get(kind).map(|r| r.join(strip_suffix(pic)));
+                found.push((e.path, e.bytes, Some(now), local));
+            } else {
+                found.push((e.path, e.bytes, Some(now), None));
+            }
+        }
+        if found.is_empty() {
+            return Ok(false);
+        }
+        let found = blocking(move || {
+            found
+                .into_iter()
+                .map(|(path, bytes, start, local)| {
+                    match local.and_then(|l| std::fs::metadata(l).ok()) {
+                        Some(m) if m.is_file() => (path, m.len(), Some(mtime_ms(&m))),
+                        _ => (path, bytes, start),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let n = found.len();
+        for (path, bytes, start) in found {
+            self.ledger
+                .mark_sent(&path, bytes, start, now)
+                .await
+                .map_err(other)?;
+        }
+        tracing::info!(job = %self.spec.id, files = n, "backup: ledger rebuilt from the target");
+        Ok(true)
+    }
+
+    /// Recordings in the ledger whose segment is no longer on the disk (a
+    /// deletion of the retention missed, files found on the target):
+    /// queued as deletions, judged by the guards like any other.
+    async fn queue_missing_follow_deletes(&self) -> Result<(), TargetError> {
+        let sources: Vec<CameraSource> = self
+            .sources
+            .cameras()
+            .await
+            .into_iter()
+            .filter(|s| self.wanted_camera(&s.camera) && s.problem.is_none())
+            .collect();
+        let mut queued = 0usize;
+        for src in sources {
+            let prefix = self.remote(&format!("videos/{}/", src.camera));
+            let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
+            if sent.is_empty() {
+                continue;
+            }
+            let dir = src.root.join(&src.camera);
+            let paths: Vec<String> = sent.into_keys().collect();
+            let missing = blocking(move || {
+                // A source without any segment is not trusted (share not
+                // mounted, disk replaced): nothing judged missing.
+                if !has_segments(&dir) {
+                    return Vec::new();
+                }
+                let mut days: HashMap<String, HashSet<String>> = HashMap::new();
+                paths
+                    .into_iter()
+                    .filter(|p| {
+                        let Some((_, day, file, _)) = parse_video_path(p) else {
+                            return false;
+                        };
+                        let names = days.entry(day.clone()).or_insert_with(|| {
+                            day_segments(&dir.join(&day))
+                                .into_iter()
+                                .map(|(n, _)| n)
+                                .collect()
+                        });
+                        !names.contains(&file)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            if missing.is_empty() {
+                continue;
+            }
+            queued += missing.len();
+            self.ledger
+                .add_deletes(&missing, now_ms())
+                .await
+                .map_err(other)?;
+        }
+        if queued > 0 {
+            tracing::info!(job = %self.spec.id, files = queued, "backup: recordings gone from the disk, deletions queued");
+        }
+        Ok(())
     }
 
     /// The events of each camera, one file per day: today and yesterday
@@ -795,10 +992,13 @@ impl Job {
                 .await;
                 blocking(move || std::fs::remove_file(local)).await;
                 match sent {
-                    Ok(SendOutcome::Sent(n)) => self.pass_bytes += n,
+                    Ok(SendOutcome::Sent(n)) => {
+                        self.pass_bytes += n;
+                        self.file_sent();
+                    }
                     Ok(SendOutcome::AlreadyThere) => {}
                     Err(e) if e.kind == TargetErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
+                    Err(e) => self.file_failed(&remote, e)?,
                 }
                 // Segments just finished go in between.
                 if !self.scheduled() {
@@ -831,11 +1031,18 @@ impl Job {
             return Ok(());
         }
         let path = self.remote(MANIFEST);
+        // Only a manifest really absent is written anew: one cut short or
+        // unreadable fails the pass, never overwritten (that would drop
+        // its previous keys and skip the other-installation check).
         let current: Option<Manifest> = match self.target.get(&path).await {
-            Ok(body) => read_body(body)
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok()),
+            Ok(body) => {
+                let bytes = read_body(body).await.map_err(|e| {
+                    TargetError::other(format!("manifeste de la sauvegarde illisible : {e}"))
+                })?;
+                Some(serde_json::from_slice(&bytes).map_err(|e| {
+                    TargetError::other(format!("manifeste de la sauvegarde illisible : {e}"))
+                })?)
+            }
             Err(e) if e.kind == TargetErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
@@ -1151,29 +1358,38 @@ impl Job {
                 let _ = std::fs::remove_file(&prepare);
             })
             .await;
-            self.sources
-                .database_snapshot(local.clone())
-                .await
-                .map_err(other)?;
             let enc = self.encoding(Kind::Database);
             let path = self.remote(&database_path(&stamp, &enc));
-            let sent = send_file(
-                self.target.as_ref(),
-                self.ledger.as_ref(),
-                &self.worker,
-                &local,
-                &path,
-                &enc,
-                Some(now_ms()),
-            )
-            .await;
+            // A copy that fails (here or on the target) is skipped: the
+            // recordings still go.
+            let sent = match self.sources.database_snapshot(local.clone()).await {
+                Ok(()) => {
+                    send_file(
+                        self.target.as_ref(),
+                        self.ledger.as_ref(),
+                        &self.worker,
+                        &local,
+                        &path,
+                        &enc,
+                        Some(now_ms()),
+                    )
+                    .await
+                }
+                Err(e) => Err(other(e)),
+            };
             let cleanup = local.clone();
             blocking(move || std::fs::remove_file(cleanup)).await;
-            if let SendOutcome::Sent(n) = sent? {
-                self.pass_bytes += n;
+            match sent {
+                Ok(outcome) => {
+                    if let SendOutcome::Sent(n) = outcome {
+                        self.pass_bytes += n;
+                        self.file_sent();
+                    }
+                    existing.push(path);
+                    existing.sort();
+                }
+                Err(e) => self.file_failed(&path, e)?,
             }
-            existing.push(path);
-            existing.sort();
         }
         let extra = existing
             .len()
@@ -1231,6 +1447,7 @@ impl Job {
         {
             Ok(SendOutcome::Sent(n)) => {
                 self.pass_bytes += n;
+                self.file_sent();
                 self.update(|s| {
                     s.sent_files += 1;
                     s.sent_bytes += n;
@@ -1240,7 +1457,9 @@ impl Job {
             Ok(SendOutcome::AlreadyThere) => Ok(()),
             // Deleted meanwhile (retention).
             Err(e) if e.kind == TargetErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+            // Too big for the target, unreadable here…: skipped, the
+            // others still go.
+            Err(e) => self.file_failed(&remote, e),
         }
     }
 
@@ -1466,10 +1685,13 @@ impl Job {
                 )
                 .await
                 {
-                    Ok(SendOutcome::Sent(n)) => self.pass_bytes += n,
+                    Ok(SendOutcome::Sent(n)) => {
+                        self.pass_bytes += n;
+                        self.file_sent();
+                    }
                     Ok(SendOutcome::AlreadyThere) => {}
                     Err(e) if e.kind == TargetErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
+                    Err(e) => self.file_failed(&remote, e)?,
                 }
             }
         }
@@ -1558,13 +1780,19 @@ impl Job {
         if pending.is_empty() {
             return Ok(Vec::new());
         }
-        let listed: HashSet<String> = self
-            .target
-            .list(&self.origin_prefix())
-            .await?
-            .into_iter()
-            .map(|e| e.path)
+        // Only the folders (camera, day) of the deletions are listed, not
+        // the whole origin (huge on an object store or an online service).
+        let folders: std::collections::BTreeSet<String> = pending
+            .iter()
+            .map(|p| {
+                p.rsplit_once('/')
+                    .map_or_else(String::new, |(d, _)| format!("{d}/"))
+            })
             .collect();
+        let mut listed: HashSet<String> = HashSet::new();
+        for folder in folders {
+            listed.extend(self.target.list(&folder).await?.into_iter().map(|e| e.path));
+        }
         let mut existing = Vec::new();
         for path in pending {
             if listed.contains(&path) {
@@ -1773,6 +2001,8 @@ mod tests {
         delay_ms: std::sync::atomic::AtomicU64,
         /// Imitates a receiving RustNVR.
         clear: AtomicBool,
+        /// Writes of paths holding this fail (a file too big for the target).
+        fail_on: Mutex<Option<String>>,
     }
 
     impl Target for Recording {
@@ -1788,6 +2018,11 @@ mod tests {
             body: crate::Body,
         ) -> BoxFuture<'_, Result<u64, crate::TargetError>> {
             self.order.lock().expect("lock").push(path.to_owned());
+            if let Some(f) = self.fail_on.lock().expect("lock").as_deref()
+                && path.contains(f)
+            {
+                return Box::pin(async { Err(crate::TargetError::other("fichier trop gros")) });
+            }
             let delay = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
             let put = self.inner.put(path, body);
             Box::pin(async move {
@@ -1849,6 +2084,7 @@ mod tests {
             order: Mutex::new(Vec::new()),
             delay_ms: std::sync::atomic::AtomicU64::new(0),
             clear: AtomicBool::new(false),
+            fail_on: Mutex::new(None),
         });
         Setup {
             _dir: dir,
@@ -2062,6 +2298,127 @@ mod tests {
             got.iter().any(|p| p.ends_with("20261230T110000.000Z.mp4")),
             "{got:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn one_failing_file_does_not_stop_the_pass() {
+        let s = setup();
+        segment(&s.rec, "2026-12-29", "20261229T100000.000Z.mp4");
+        segment(&s.rec, "2026-12-30", "20261230T100000.000Z.mp4");
+        segment(&s.rec, "2026-12-31", "20261231T100000.000Z.mp4");
+        *s.target.fail_on.lock().expect("lock") = Some("20261230".to_owned());
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        let st = passes(&h, 1).await;
+        let got = remote(&s).await;
+        assert!(
+            got.iter().any(|p| p.ends_with("20261229T100000.000Z.mp4")),
+            "{got:?}"
+        );
+        assert!(
+            got.iter().any(|p| p.ends_with("20261231T100000.000Z.mp4")),
+            "{got:?}"
+        );
+        let e = st.last_error.expect("reported");
+        assert!(e.starts_with("1 fichier(s) non envoyé(s)"), "{e}");
+        assert_eq!(st.last_success_ms, None);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_manifest_fails_the_pass_and_stays() {
+        let s = setup();
+        segment(&s.rec, "2026-12-31", "20261231T100000.000Z.mp4");
+        let manifest = s.dest.join("maison/rustnvr-backup.json");
+        std::fs::create_dir_all(manifest.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&manifest, b"{\"format\": 1, \"orig").expect("write");
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        let st = passes(&h, 1).await;
+        assert!(st.last_error.expect("error").contains("manifeste"));
+        assert_eq!(
+            std::fs::read(&manifest).expect("read"),
+            b"{\"format\": 1, \"orig"
+        );
+        assert!(!remote(&s).await.iter().any(|p| p.contains("/videos/")));
+    }
+
+    #[tokio::test]
+    async fn an_emptied_ledger_is_rebuilt_from_the_target() {
+        let s = setup();
+        let gone = segment(&s.rec, "2026-12-30", "20261230T100000.000Z.mp4");
+        for n in 0..20 {
+            segment(
+                &s.rec,
+                "2026-12-31",
+                &format!("20261231T1000{n:02}.000Z.mp4"),
+            );
+        }
+        let (h, c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        c.cancel();
+        h.stop().await;
+        // A database restored: the ledger is empty; a recording deleted
+        // meanwhile left its copy behind.
+        std::fs::remove_file(&gone).expect("rm");
+        s.target.order.lock().expect("lock").clear();
+        let ledger = Arc::new(MemoryLedger::default());
+        let h = JobHandle::spawn(
+            spec(job(BackupMode::Instant, VIDEOS, BackupRetention::Follow)),
+            s.target.clone(),
+            ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        let st = passes(&h, 1).await;
+        assert_eq!(st.last_error, None);
+        let puts = s.target.order.lock().expect("lock").clone();
+        assert!(
+            !puts.iter().any(|p| p.contains("/videos/")),
+            "sent again: {puts:?}"
+        );
+        assert_eq!(ledger.totals("maison/videos/").await.expect("totals").0, 20);
+        let got = remote(&s).await;
+        assert!(
+            !got.iter().any(|p| p.ends_with("20261230T100000.000Z.mp4")),
+            "{got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missed_events_delete_the_copies_of_vanished_recordings() {
+        let s = setup();
+        let gone = segment(&s.rec, "2026-12-30", "20261230T100000.000Z.mp4");
+        for n in 0..20 {
+            segment(
+                &s.rec,
+                "2026-12-31",
+                &format!("20261231T1000{n:02}.000Z.mp4"),
+            );
+        }
+        let (h, _c) = start(
+            &s,
+            job(BackupMode::Instant, VIDEOS, BackupRetention::Follow),
+        );
+        passes(&h, 1).await;
+        // The retention deleted it, its event was lost.
+        std::fs::remove_file(&gone).expect("rm");
+        h.missed_events();
+        h.run_now();
+        passes(&h, 2).await;
+        let got = remote(&s).await;
+        assert!(
+            !got.iter().any(|p| p.ends_with("20261230T100000.000Z.mp4")),
+            "{got:?}"
+        );
+        assert_eq!(got.iter().filter(|p| p.contains("/videos/")).count(), 20);
     }
 
     #[tokio::test]

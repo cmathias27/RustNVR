@@ -1829,11 +1829,17 @@ constant ; le code n'ouvre que son origine, jamais le reste de l'API) ;
 désactivée. Chemins relatifs sans `.`, `..`, `\`, ni `.part`.
 
 - `GET /vault/{origine}/list?prefix=` → `[{ "path", "bytes" }]` (chemins de
-  l'émetteur).
-- `PUT /vault/{origine}/file/{*chemin}` → 201 ; écrit en `.part`, synchronisé
-  puis renommé (un envoi interrompu ne laisse qu'un `.part`, effacé après
-  une heure) ; 64 Mo au plus par fichier (413) ; 507 si le quota de
-  l'origine serait dépassé.
+  l'émetteur) ; un préfixe dont une partie est vide, `.` ou `..` donne
+  `[]` : la liste ne sort jamais du dossier de l'origine.
+- `PUT /vault/{origine}/file/{*chemin}` → 201 ; écrit en `.part` au fil de
+  l'eau (jamais gardé en mémoire), synchronisé puis renommé (un envoi
+  interrompu ne laisse qu'un `.part`, effacé après une heure) ; 2 Gio au
+  plus par fichier (413) ; 507 si le quota de l'origine serait dépassé ;
+  409 quand il remplacerait un fichier déjà reçu que sa suppression
+  garderait encore (`min_keep_days`, même règle que `DELETE`), sauf le
+  manifeste `rustnvr-backup.json` et `events/…` que l'émetteur réécrit.
+  Pour l'émetteur, 409 veut dire « déjà là » : le fichier compte comme
+  envoyé.
 - `GET /vault/{origine}/file/{*chemin}` → le fichier ; 404 s'il manque.
 - `DELETE /vault/{origine}/file/{*chemin}` → 204 ; 202 quand le fichier a
   moins de `min_keep_days` (date dans le nom d'un segment, sinon date du
@@ -1849,17 +1855,23 @@ Administration (administrateurs, authentification habituelle) :
   "name", "quota_gb", "min_keep_days", "max_keep_days", "show", "bytes",
   "last_received_ms", "cameras": ["maison__jardin"] }] }` (jamais le code).
 - `PUT /vault` `{ "enabled", "dir"? }` (`dir` absolu, absent ou vide : par
-  défaut) → la vue.
+  défaut) → la vue ; 400 si le dossier est, contient ou se trouve dans un
+  dossier d'enregistrement de ce serveur (hors dossier caché comme
+  `.rustnvr`, liens résolus).
 - `POST /vault/origins` `{ "id", "name", "quota_gb"?, "min_keep_days"?,
   "max_keep_days"?, "show" }` → la vue avec `"origin"` et `"code":
   "rnvr1.<origine>.<32 octets base64url>"`, **donné cette seule fois**
   (`Cache-Control: no-store`). `id` : `[a-z0-9-]` (pas de `_`), pas
-  `origins`, unique.
+  `origins`, unique ; 400 s'il est l'identifiant d'une caméra de ce serveur
+  ou si une caméra de ce serveur commence par `<id>__`. Une caméra reçue
+  qui prendrait l'identifiant d'une caméra locale est ignorée.
 - `PUT /vault/origins/{id}` (mêmes champs, `id` ignoré) → la vue.
 - `POST /vault/origins/{id}/code` → `{ "origin", "code" }` : un nouveau
   code, l'ancien ne fonctionne plus.
 - `DELETE /vault/origins/{id}?files=true|false` → la vue ; avec
-  `files=true`, ses fichiers et ses événements reçus sont supprimés.
+  `files=true`, ses fichiers et ses événements reçus sont supprimés (400 si
+  le dossier de réception touche un dossier d'enregistrement : rien n'est
+  supprimé).
 
 Consultation (`show`) : chaque origine montrée devient une destination
 cachée `vault-<origine>` (jamais dans `/storage`, ni les réglages de

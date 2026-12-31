@@ -205,6 +205,11 @@ impl Target for RustnvrTarget {
                 .send()
                 .await
                 .map_err(|e| network(&e))?;
+            // 409: the receiver already has this file and keeps it
+            // (`min_keep_days`): it is there, as good as sent.
+            if resp.status() == reqwest::StatusCode::CONFLICT {
+                return Ok(0);
+            }
             if !resp.status().is_success() {
                 return Err(Self::refused(resp, &path).await);
             }
@@ -360,6 +365,10 @@ mod tests {
                         if !allowed(&h) {
                             return StatusCode::UNAUTHORIZED;
                         }
+                        // A file the receiver keeps (`min_keep_days`).
+                        if p.contains("kept") {
+                            return StatusCode::CONFLICT;
+                        }
                         f.files.lock().expect("lock").insert(p, body.to_vec());
                         StatusCode::CREATED
                     },
@@ -433,6 +442,16 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_kept_by_the_receiver_counts_as_sent() {
+        let (url, _) = serve().await;
+        let t = target(&url, CODE);
+        let path = "chez-moi/videos/kept/2026-12-31/20261231T101500.000Z.mp4";
+        t.put(path, body_from_bytes(Bytes::from_static(b"segment")))
+            .await
+            .expect("409 is already there");
     }
 
     #[tokio::test]

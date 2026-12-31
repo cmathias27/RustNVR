@@ -17,6 +17,18 @@ précautions) sont sur la page de chaque
 - Le mur d'écrans n'est plus dans le menu : bouton « Mur plein écran » du centre de contrôle. Les adresses ne changent pas (`/`, `/mur`, `/playback`, liens Home Assistant) ; `/settings?section=ai` mène à la page IA.
 - Barre du téléphone : Direct, Lecture, Événements, Plus. Mode « Bureau » : Direct et Lecture partagent une fenêtre.
 
+### Corrections
+- Sauvegardes vers un service en ligne (rclone) : rclone démarre de nouveau (son mot de passe passe par l'environnement, l'option de fichier n'existe pas) ; après cinq échecs de démarrage, nouvel essai toutes les dix minutes au lieu d'un arrêt jusqu'au redémarrage.
+- Un fichier qui ne passe pas (trop gros pour la destination, illisible) n'arrête plus toute la passe : il est sauté, les autres partent, et la passe signale le nombre de fichiers non envoyés. Un autre RustNVR accepte désormais des fichiers jusqu'à 2 Gio (segments 4K, copies de la base).
+- Après une restauration de la base, un changement de destination ou des événements perdus : la sauvegarde relit ce que la destination contient au lieu de tout renvoyer, et supprime les copies des enregistrements disparus (rétention « suivre »). Les suppressions ne listent plus que les dossiers concernés.
+- Un manifeste de sauvegarde illisible arrête la passe au lieu d'être réécrit (les clés précédentes et le contrôle d'installation sont préservés).
+- Restauration : un gros fichier sur une liaison lente n'échoue plus au bout de dix minutes ; seule une lecture bloquée (deux minutes sans rien recevoir) est interrompue.
+- Restauration de la base : il y a toujours un `rustnvr.db` ; l'ancienne base est gardée à côté et remise en place si l'échange échoue.
+- Réception des sauvegardes : la liste d'une origine ne sort plus de son dossier ; un fichier encore protégé par la durée minimale de conservation ne peut plus être écrasé (409) ; le dossier de réception ne peut plus être un dossier d'enregistrement, ni une origine porter le nom d'une caméra locale (les caméras reçues ne remplacent jamais une caméra locale).
+- Centre de contrôle : le bouton son d'une vignette dit si le son est vraiment entendu (absent du flux, illisible par le navigateur, bloqué jusqu'au prochain clic). La vue en grand démarre avec le son choisi sur sa vignette. Avec la loupe active, un clic ne quitte plus la grille : le double clic remet le zoom à zéro et un bouton ouvre la vue en grand.
+- Vue en grand : Échap ne la ferme plus quand un menu est ouvert. ←/→ ne changent plus de caméra avec Ctrl/Alt/Cmd ni en plein écran. Le zoom reste disponible en plein écran et ne laisse plus de bords noirs après un redimensionnement.
+- Le mur plein écran est accessible sur téléphone. L'onglet Direct ne mène plus à une caméra sans direct (copie reçue, désactivée). L'aperçu dans Caméras affiche « copie de … » ou « Désactivée » au lieu de « Hors ligne ». L'ancien lien Paramètres → IA redirige vers la page IA, et la recherche des paramètres retrouve « IA » et « MCP ».
+
 ## 2026.12.308 (fork, 2026-12-31)
 
 ### Nouveautés

@@ -55,8 +55,8 @@ pub fn without_origin<'a>(origin: &str, path: &'a str) -> Option<&'a str> {
     path.strip_prefix(origin)?.strip_prefix('/')
 }
 
-/// The segment name without the suffix of its encoding.
-fn strip_suffix(file: &str) -> &str {
+/// A file name without the suffix of its encoding.
+pub fn strip_suffix(file: &str) -> &str {
     let mut f = file;
     for s in [".rnvr", ".zst"] {
         f = f.strip_suffix(s).unwrap_or(f);

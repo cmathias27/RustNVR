@@ -25,7 +25,7 @@ use rustnvr_core::config::{
 };
 use rustnvr_core::{CameraId, DetectionEvent};
 use rustnvr_recorder::Destination;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,6 +305,84 @@ impl Vault {
     }
 }
 
+/// The identifiers of the cameras of this server, and the roots of its
+/// storage destinations.
+async fn local_layout(shared: &Shared) -> (HashSet<String>, Vec<PathBuf>) {
+    let state = shared.state.lock().await;
+    let ids = state
+        .configs
+        .iter()
+        .map(|c| c.id.as_str().to_owned())
+        .collect();
+    let roots = state
+        .storage
+        .all()
+        .into_iter()
+        .map(|(d, _)| d.root)
+        .collect();
+    (ids, roots)
+}
+
+/// Whether the cameras received from `origin` (`<origin>__<camera>`) could
+/// take the identifier of a camera of this server.
+fn origin_collides(origin: &str, local: &HashSet<String>) -> bool {
+    let prefix = format!("{origin}__");
+    local.contains(origin) || local.iter().any(|c| c.starts_with(&prefix))
+}
+
+/// `p` with its links resolved, as far as it exists (the rest appended).
+/// Blocking.
+fn resolved(p: &Path) -> PathBuf {
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(mut out) = cur.canonicalize() {
+            for t in tail.iter().rev() {
+                out.push(t);
+            }
+            return out;
+        }
+        match (cur.file_name().map(ToOwned::to_owned), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// Whether the folder `dir` is, holds or lies in one of `roots` (the
+/// cleanup and the removal of an origin would delete recordings of this
+/// server). Inside a dot folder of a root is fine (never a camera folder:
+/// the default `<recordings_dir>/.rustnvr/received`). Blocking.
+fn overlaps_storage(dir: &Path, roots: &[PathBuf]) -> bool {
+    let dir = resolved(dir);
+    roots.iter().any(|r| {
+        let r = resolved(r);
+        if r.starts_with(&dir) {
+            return true;
+        }
+        match dir.strip_prefix(&r) {
+            Ok(rel) => !rel
+                .components()
+                .next()
+                .and_then(|c| c.as_os_str().to_str())
+                .is_some_and(|c| c.starts_with('.')),
+            Err(_) => false,
+        }
+    })
+}
+
+/// Whether the receive folder `dir` overlaps a storage destination.
+async fn dir_overlaps_storage(shared: &Shared, dir: &Path) -> bool {
+    let (_, roots) = local_layout(shared).await;
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || overlaps_storage(&dir, &roots))
+        .await
+        .unwrap_or(true)
+}
+
 /// Reads the cameras received again; publishes them when they changed (or
 /// when `force`).
 async fn refresh(shared: &Arc<Shared>, force: bool) {
@@ -317,6 +395,19 @@ async fn refresh(shared: &Arc<Shared>, force: bool) {
     })
     .await
     .unwrap_or_default();
+    // A received camera never takes the identifier of a camera of this
+    // server (its events and recordings would mix).
+    let (local, _) = local_layout(shared).await;
+    let found: Vec<ReceivedCamera> = found
+        .into_iter()
+        .filter(|c| {
+            let clash = local.contains(&c.id);
+            if clash {
+                warn!(camera = %c.id, "vault: received camera skipped, a camera of this server has the same identifier");
+            }
+            !clash
+        })
+        .collect();
     let changed = {
         let mut cams = shared
             .vault
@@ -360,6 +451,10 @@ async fn cleanup(shared: &Arc<Shared>) {
         return;
     }
     let dir = shared.vault.dir_of(&s);
+    if dir_overlaps_storage(shared, &dir).await {
+        warn!("vault: cleanup skipped, the receive folder overlaps a storage destination");
+        return;
+    }
     let now = now_ms();
     let deleted = tokio::task::spawn_blocking(move || {
         let mut n = 0u64;
@@ -481,6 +576,17 @@ pub(super) async fn received(shared: &Arc<Shared>, origin: String, path: String,
                 .any(|c| c.id == id);
             if !known {
                 refresh(shared, false).await;
+                // Still unknown: skipped (same identifier as a local camera).
+                let known = shared
+                    .vault
+                    .cameras
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|c| c.id == id);
+                if !known {
+                    return;
+                }
             }
             if let Some(db) = &shared.database {
                 super::index::index_file(db, &destination_id(&o.id), &id, day, name, file).await;
@@ -494,6 +600,9 @@ pub(super) async fn received(shared: &Arc<Shared>, origin: String, path: String,
                 &shared.database,
                 rustnvr_api::received_camera_id(&o.id, camera),
             ) {
+                if local_layout(shared).await.0.contains(&id) {
+                    return;
+                }
                 let dir = shared.vault.dir_of(&shared.vault.settings());
                 let pictures = dir.join(&o.id).join("images/thumbnails").join(camera);
                 import_events(db, &id, day, &file, &pictures).await;
@@ -659,6 +768,13 @@ pub(super) async fn set(
             "dossier de réception : un chemin complet (/…)".to_owned(),
         ));
     }
+    if s.enabled && dir_overlaps_storage(shared, &shared.vault.dir_of(&s)).await {
+        return Err(ControlError::Invalid(
+            "dossier de réception : il ne peut pas être, contenir ni se trouver dans un \
+             dossier d'enregistrement de ce serveur"
+                .to_owned(),
+        ));
+    }
     store(shared, s).await?;
     info!(enabled = input.enabled, "vault settings changed");
     Ok(view(shared).await)
@@ -698,6 +814,12 @@ pub(super) async fn save_origin(
             if s.origins.iter().any(|o| o.id == id) {
                 return Err(ControlError::Invalid(format!(
                     "une origine « {id} » existe déjà"
+                )));
+            }
+            if origin_collides(&id, &local_layout(shared).await.0) {
+                return Err(ControlError::Invalid(format!(
+                    "identifiant de l'origine « {id} » : une caméra de ce serveur porte ce nom \
+                     ou commence par « {id}__ » ; choisissez-en un autre"
                 )));
             }
             let (c, hash) = new_code(&id)?;
@@ -749,6 +871,13 @@ pub(super) async fn delete_origin(
     if s.origins.len() == before {
         return Err(ControlError::NotFound(format!("aucune origine « {id} »")));
     }
+    if files && dir_overlaps_storage(shared, &dir).await {
+        return Err(ControlError::Invalid(
+            "le dossier de réception touche un dossier d'enregistrement de ce serveur : \
+             supprimez l'origine sans ses fichiers, puis ses fichiers à la main"
+                .to_owned(),
+        ));
+    }
     let cameras: Vec<String> = shared
         .vault
         .cameras
@@ -776,4 +905,39 @@ pub(super) async fn delete_origin(
     }
     info!(origin = %id, files, "vault: origin removed");
     Ok(view(shared).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_origin_never_takes_a_local_camera_id() {
+        let local: HashSet<String> = ["maison__jardin", "garage"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(origin_collides("maison", &local));
+        assert!(origin_collides("garage", &local));
+        assert!(!origin_collides("chalet", &local));
+        assert!(!origin_collides("mais", &local));
+    }
+
+    #[test]
+    fn a_receive_folder_never_overlaps_a_storage_destination() {
+        let dir = tempfile::tempdir().expect("dir");
+        let rec = dir.path().join("recordings");
+        std::fs::create_dir_all(&rec).expect("mkdir");
+        let roots = vec![rec.clone()];
+        assert!(overlaps_storage(&rec, &roots));
+        assert!(overlaps_storage(&rec.join("received"), &roots));
+        assert!(overlaps_storage(&rec.join("jardin/x"), &roots));
+        assert!(!overlaps_storage(&rec.join(".rustnvr/received"), &roots));
+        assert!(overlaps_storage(dir.path(), &roots));
+        assert!(!overlaps_storage(&dir.path().join("received"), &roots));
+        // Through a link, still the same folder.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&rec, &link).expect("symlink");
+        assert!(overlaps_storage(&link.join("x"), &roots));
+    }
 }

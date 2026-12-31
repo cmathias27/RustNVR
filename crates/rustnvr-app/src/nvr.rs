@@ -995,7 +995,7 @@ impl Nvr {
             config_file: config.config_file.clone(),
             // First: it may take the automatic backup over.
             backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
-            rclone: rclone::detect(config.config_file.as_deref(), data_dir.clone()).await,
+            rclone: rclone::detect(config.config_file.as_deref()).await,
             restores: restore::Restores::default(),
             vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),

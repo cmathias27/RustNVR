@@ -196,7 +196,7 @@ async fn files_go_under_the_origin_videos_under_their_camera() {
 
 #[tokio::test]
 async fn quota_and_deletions_kept_while_young() {
-    let f = fixture(Some(10), Some(30));
+    let f = fixture(Some(10), None);
     let put = |p: &str| format!("/api/v1/vault/maison/file/{p}");
     assert_eq!(
         call(&f, "PUT", &put("a"), &f.code, b"123456").await.0,
@@ -229,6 +229,11 @@ async fn quota_and_deletions_kept_while_young() {
         call(&f2, "PUT", &put(&p), &f2.code, b"x").await.0,
         StatusCode::CREATED
     );
+    // Written over while kept: refused as the deletion would be.
+    assert_eq!(
+        call(&f2, "PUT", &put(&p), &f2.code, b"garbage").await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         call(&f2, "DELETE", &put(&p), &f2.code, b"").await.0,
         StatusCode::ACCEPTED
@@ -248,9 +253,59 @@ async fn quota_and_deletions_kept_while_young() {
         StatusCode::CREATED
     );
     assert_eq!(
+        call(&f2, "PUT", &put(old), &f2.code, b"y").await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
         call(&f2, "DELETE", &put(old), &f2.code, b"").await.0,
         StatusCode::NO_CONTENT
     );
+    // The manifest and the events of a day are rewritten by the sender.
+    for p in ["rustnvr-backup.json", "events/jardin/2026-12-31.jsonl"] {
+        for body in [b"1".as_slice(), b"2"] {
+            assert_eq!(
+                call(&f2, "PUT", &put(p), &f2.code, body).await.0,
+                StatusCode::CREATED,
+                "{p}"
+            );
+        }
+    }
+    let seg_disk = root2.join(format!("videos/maison__jardin/2026-12-31/{seg}"));
+    assert_eq!(std::fs::read(seg_disk).unwrap(), b"x");
+}
+
+#[tokio::test]
+async fn a_listing_never_leaves_the_folder_of_the_origin() {
+    let f = fixture(None, None);
+    // Something of the receiver outside the folder of the origin.
+    let outside = f.dir.path().join("secret");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("file"), b"x").unwrap();
+    let put = format!("/api/v1/vault/maison/file/{SEGMENT}");
+    assert_eq!(
+        call(&f, "PUT", &put, &f.code, b"segment").await.0,
+        StatusCode::CREATED
+    );
+    for prefix in [
+        "videos/jardin/../../../../secret/",
+        "videos/jardin/../../../",
+        "videos/jardin//",
+        "../../secret/",
+    ] {
+        let (status, body) = call(
+            &f,
+            "GET",
+            &format!("/api/v1/vault/maison/list?prefix={prefix}"),
+            &f.code,
+            b"",
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_slice()),
+            (StatusCode::OK, b"[]".as_slice()),
+            "{prefix}"
+        );
+    }
 }
 
 #[tokio::test]

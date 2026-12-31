@@ -33,8 +33,10 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt as _;
 
-/// Largest file accepted from a sender (segments weigh a few tens of MB).
-pub const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// Largest file accepted from a sender: written to disk as it comes (never
+/// held in memory), the quota of the origin bounds the total. A 4K segment
+/// or a database copy may weigh hundreds of MB.
+pub const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 /// Notes of the deletions refused (kept for `min_keep_days`), at the root of
 /// the folder of an origin.
 pub const TOMBSTONES: &str = ".deleted.jsonl";
@@ -167,6 +169,44 @@ fn to_disk(origin: &str, path: &str) -> Option<String> {
         return Some(format!("videos/{id}/{day}/{file}"));
     }
     Some(path.to_owned())
+}
+
+/// Whether the sender rewrites `disk` by design (its manifest, the events of
+/// a day still changing): replaced at will, never protected by
+/// `min_keep_days`.
+fn rewritten_by_sender(disk: &str) -> bool {
+    disk == MANIFEST || disk.starts_with("events/")
+}
+
+/// Name of the manifest of a sender, at the root of its folder.
+const MANIFEST: &str = "rustnvr-backup.json";
+
+/// The folder (under `<dir>/<origin>`) a listing of `prefix` walks from:
+/// the deepest folder the prefix names, every part checked like a file
+/// path. `None`: nothing to list.
+fn list_start(origin: &str, prefix: &str) -> Option<String> {
+    let start_rel = prefix.rsplit_once('/').map_or("", |(d, _)| d);
+    if start_rel.is_empty() {
+        return Some(String::new());
+    }
+    // Every part plain: no `..`, `.`, empty part, absolute path or `\`.
+    if !plain_path(start_rel) {
+        return None;
+    }
+    let parts: Vec<&str> = start_rel.split('/').collect();
+    match parts.as_slice() {
+        ["videos", camera, rest @ ..] => {
+            let id = received_camera_id(origin, camera)?;
+            Some(
+                std::iter::once("videos")
+                    .chain(std::iter::once(id.as_str()))
+                    .chain(rest.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            )
+        }
+        _ => Some(start_rel.to_owned()),
+    }
 }
 
 /// The path as the sender names it of `disk` (under `<dir>/<origin>`).
@@ -346,26 +386,15 @@ pub(crate) async fn list(
 ) -> Result<Json<Vec<ListedFile>>, ApiError> {
     let (receiver, o) = authorize(&state, &origin, &headers)?;
     let root = receiver.dir.join(&o.id);
-    // Walk from the deepest folder the prefix names.
-    let start_rel = q.prefix.rsplit_once('/').map_or("", |(d, _)| d);
-    let start_disk = if start_rel.is_empty() {
-        String::new()
-    } else {
-        let parts: Vec<&str> = start_rel.split('/').collect();
-        match parts.as_slice() {
-            ["videos", camera, rest @ ..] => match received_camera_id(&o.id, camera) {
-                Some(id) => std::iter::once("videos")
-                    .chain(std::iter::once(id.as_str()))
-                    .chain(rest.iter().copied())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-                None => return Ok(Json(Vec::new())),
-            },
-            _ if plain_path(start_rel) => start_rel.to_owned(),
-            _ => return Ok(Json(Vec::new())),
-        }
+    // Walk from the deepest folder the prefix names, inside the folder of
+    // the origin only.
+    let Some(start_disk) = list_start(&o.id, &q.prefix) else {
+        return Ok(Json(Vec::new()));
     };
     let start = root.join(&start_disk);
+    if !start.starts_with(&root) {
+        return Ok(Json(Vec::new()));
+    }
     let origin_id = o.id.clone();
     let prefix = q.prefix.clone();
     let files = tokio::task::spawn_blocking(move || {
@@ -427,7 +456,8 @@ fn insufficient(message: &str) -> ApiError {
 }
 
 /// `PUT /vault/{origin}/file/{*path}`: written as `.part`, synced, renamed;
-/// refused (507) beyond the quota of the origin.
+/// refused (507) beyond the quota of the origin, and (409) when it would
+/// replace a file its deletion would not remove yet (`min_keep_days`).
 pub(crate) async fn put_file(
     State(state): State<Arc<ApiState>>,
     Path((origin, path)): Path<(String, String)>,
@@ -438,6 +468,25 @@ pub(crate) async fn put_file(
     let disk = to_disk(&o.id, &path).ok_or_else(|| ApiError::bad_request("chemin refusé"))?;
     let root = receiver.dir.join(&o.id);
     let dest = root.join(&disk);
+    // Replacing a received file is allowed only when deleting it would be:
+    // a sender must not erase a recording younger than `min_keep_days` by
+    // writing over it.
+    if let Some(days) = o.min_keep_days
+        && !rewritten_by_sender(&disk)
+    {
+        let check = dest.clone();
+        let now = crate::state::unix_ms(std::time::SystemTime::now());
+        let kept = tokio::task::spawn_blocking(move || kept_for(&check, days, now))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        if kept {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "conflict",
+                "fichier déjà reçu, gardé encore (durée minimale de conservation)",
+            ));
+        }
+    }
     let old = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
     let mut room = MAX_FILE;
     if let Some(quota) = o.quota_bytes {
@@ -572,6 +621,12 @@ pub fn file_time_ms(path: &FsPath) -> Option<i64> {
     Some(crate::state::unix_ms(modified))
 }
 
+/// Whether `path` exists and is younger than `days` days at `now_ms`: its
+/// deletion (or replacement) is refused. Blocking.
+fn kept_for(path: &FsPath, days: u32, now_ms: i64) -> bool {
+    path.is_file() && file_time_ms(path).is_some_and(|t| t > now_ms - i64::from(days) * DAY_MS)
+}
+
 /// `DELETE /vault/{origin}/file/{*path}`: deleted, or kept (202, noted)
 /// while younger than the `min_keep_days` of the origin.
 pub(crate) async fn delete_file(
@@ -590,7 +645,7 @@ pub(crate) async fn delete_file(
             return Ok((StatusCode::NO_CONTENT, 0));
         };
         if let Some(days) = keep
-            && file_time_ms(&file).is_some_and(|t| t > now - i64::from(days) * DAY_MS)
+            && kept_for(&file, days, now)
         {
             let line = serde_json::to_string(&Tombstone {
                 path: disk,
@@ -810,6 +865,45 @@ mod tests {
         assert_eq!(code.len(), "rnvr1.maison.".len() + 43);
         assert_eq!(hash, crate::auth::token_hash(&code));
         assert_ne!(new_code("maison").expect("code").0, code);
+    }
+
+    #[test]
+    fn listing_stays_in_the_folder_of_the_origin() {
+        assert_eq!(list_start("maison", "").as_deref(), Some(""));
+        assert_eq!(list_start("maison", "videos/").as_deref(), Some("videos"));
+        assert_eq!(
+            list_start("maison", "videos/jardin/2026-12-31/").as_deref(),
+            Some("videos/maison__jardin/2026-12-31")
+        );
+        for bad in [
+            "videos/jardin/../../../x/",
+            "videos/jardin/../",
+            "videos/jardin//x/",
+            "videos/jardin/./",
+            "../x/",
+            "/etc/",
+            "videos/../../x/",
+        ] {
+            assert_eq!(list_start("maison", bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_sender_files_are_rewritable_while_kept() {
+        assert!(rewritten_by_sender("rustnvr-backup.json"));
+        assert!(rewritten_by_sender("events/jardin/2026-12-31.jsonl"));
+        assert!(!rewritten_by_sender(
+            "videos/maison__jardin/2026-12-31/x.mp4"
+        ));
+        assert!(!rewritten_by_sender("db/rustnvr-db-1.sqlite.rnvr"));
+        let dir = tempfile::tempdir().expect("dir");
+        let seg = dir.path().join("20261231T101500.250Z.mp4");
+        std::fs::write(&seg, b"x").expect("write");
+        let start = rustnvr_recorder::store::parse_segment_start_ms("20261231T101500.250Z.mp4")
+            .expect("start");
+        assert!(kept_for(&seg, 7, start + DAY_MS));
+        assert!(!kept_for(&seg, 7, start + 8 * DAY_MS));
+        assert!(!kept_for(&dir.path().join("absent.mp4"), 7, start));
     }
 
     #[test]

@@ -1041,11 +1041,18 @@ pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
                         }
                     }
                     Ok(NvrEvent::SegmentsDeleted { destination, paths }) => {
+                        // Out of the event loop: reading the sources may
+                        // wait for a share, and a slow loop misses events.
                         for h in shared.backup_jobs.handles() {
-                            h.retention_deleted(&destination, paths.clone()).await;
+                            let (destination, paths) = (destination.clone(), paths.clone());
+                            tokio::spawn(async move {
+                                h.retention_deleted(&destination, paths).await;
+                            });
                         }
                     }
                     Err(RecvError::Lagged(n)) => {
+                        // Deletions of the retention may be among them: the
+                        // next full pass compares the ledger with the disk.
                         warn!(missed = n, "backups: events missed, everything compared again");
                         for h in shared.backup_jobs.handles() {
                             h.missed_events();
@@ -1162,6 +1169,7 @@ pub(super) async fn save_job(
     mut job: BackupJob,
 ) -> Result<(), ControlError> {
     let mut settings = shared.backup_jobs.settings();
+    let mut target_changed = None;
     match id {
         Some(id) => {
             let Some(old) = settings.jobs.iter_mut().find(|j| j.id == id) else {
@@ -1191,6 +1199,12 @@ pub(super) async fn save_job(
             }
             job.id = id;
             job.legacy = old.legacy;
+            if !same_place(&old.target, &job.target) {
+                // Another target: what the ledger says was sent is not
+                // there. Forgotten, rebuilt by the next full pass from what
+                // the new target holds.
+                target_changed = Some(job.id.clone());
+            }
             *old = job;
         }
         None => {
@@ -1204,7 +1218,51 @@ pub(super) async fn save_job(
             settings.jobs.push(job);
         }
     }
+    if let Some(id) = target_changed
+        && let Some(db) = &shared.database
+    {
+        // Stopped, so that nothing is written in its ledger after it is
+        // forgotten; `store` starts the jobs again.
+        shared.backup_jobs.stop_all().await;
+        if let Err(e) = db.backup_forget_job(&id).await {
+            warn!(job = %id, error = %e, "backup: ledger not cleared");
+        }
+    }
     store(shared, settings).await
+}
+
+/// Whether two targets are the same place (their secrets left out: a new
+/// key or code to the same place keeps what was sent).
+fn same_place(a: &BackupTargetConfig, b: &BackupTargetConfig) -> bool {
+    use BackupTargetConfig as T;
+    match (a, b) {
+        (T::Folder { destination: x }, T::Folder { destination: y }) => x == y,
+        (T::S3(x), T::S3(y)) => {
+            x.endpoint == y.endpoint
+                && x.region == y.region
+                && x.bucket == y.bucket
+                && x.prefix == y.prefix
+        }
+        (T::Rustnvr { url: x, token: tx }, T::Rustnvr { url: y, token: ty }) => {
+            // The code names the origin on the receiver: `rnvr1.<origin>.…`.
+            let origin = |t: &Option<rustnvr_core::Secret>| {
+                t.as_ref()
+                    .and_then(|t| t.expose().split('.').nth(1).map(str::to_owned))
+            };
+            x.trim_end_matches('/') == y.trim_end_matches('/') && origin(tx) == origin(ty)
+        }
+        (
+            T::Rclone {
+                remote: x,
+                path: px,
+            },
+            T::Rclone {
+                remote: y,
+                path: py,
+            },
+        ) => x == y && px.trim_matches('/') == py.trim_matches('/'),
+        _ => false,
+    }
 }
 
 /// Removes job `id`; what it sent stays on its target.
@@ -1522,6 +1580,35 @@ mod tests {
         j.contents.videos = true;
         j.target = target;
         j
+    }
+
+    #[test]
+    fn a_new_secret_is_the_same_place_a_new_bucket_is_not() {
+        let rustnvr = |url: &str, code: &str| BackupTargetConfig::Rustnvr {
+            url: url.to_owned(),
+            token: Some(Secret::new(code)),
+        };
+        assert!(same_place(
+            &rustnvr("https://a:8080", "rnvr1.maison.AAA"),
+            &rustnvr("https://a:8080/", "rnvr1.maison.BBB")
+        ));
+        assert!(!same_place(
+            &rustnvr("https://a:8080", "rnvr1.maison.AAA"),
+            &rustnvr("https://a:8080", "rnvr1.chalet.AAA")
+        ));
+        assert!(!same_place(
+            &rustnvr("https://a:8080", "rnvr1.maison.AAA"),
+            &rustnvr("https://b:8080", "rnvr1.maison.AAA")
+        ));
+        let folder = |d: &str| BackupTargetConfig::Folder {
+            destination: d.to_owned(),
+        };
+        assert!(same_place(&folder("nas"), &folder("nas")));
+        assert!(!same_place(&folder("nas"), &folder("usb")));
+        assert!(!same_place(
+            &folder("nas"),
+            &rustnvr("https://a", "rnvr1.x.y")
+        ));
     }
 
     #[test]

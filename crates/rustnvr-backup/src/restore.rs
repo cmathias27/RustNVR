@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// Longest wait for one file to be read back from a target.
-pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest wait for the next piece of a file read back from a target (a
+/// big file over a slow link takes as long as it needs while it comes).
+pub const RESTORE_IDLE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
 
 /// How a backup is opened.
 pub enum Access {
@@ -424,7 +425,10 @@ where
     let open = Arc::new(open);
     let last = candidates.len() - 1;
     for (i, key) in candidates.into_iter().enumerate() {
-        let body = target.get(path).await?;
+        let mut from_target = target.get(path).await?;
+        // The pieces go to the thread through this queue: when nothing
+        // comes for too long, it is closed and the thread stops.
+        let (forward, body) = tokio::sync::mpsc::channel(crate::target::BODY_QUEUE);
         let enc = encoding_of(path, key);
         let open = open.clone();
         let (tx, rx) = tokio::sync::oneshot::channel::<Attempt<W>>();
@@ -448,8 +452,27 @@ where
                 let _ = tx.send(attempt);
             })
             .map_err(|e| other(format!("lecture impossible : {e}")))?;
-        let attempt = timeout(RESTORE_TIMEOUT, rx)
-            .await
+        let stalled = loop {
+            match timeout(RESTORE_IDLE_TIMEOUT, from_target.recv()).await {
+                Err(_) => break true,
+                Ok(None) => break false,
+                Ok(Some(piece)) => {
+                    let failed = piece.is_err();
+                    // Sent: the thread ended (it read all it wanted).
+                    if forward.send(piece).await.is_err() || failed {
+                        break false;
+                    }
+                }
+            }
+        };
+        // Closed: the thread reads the end of the queue, then stops.
+        drop(forward);
+        drop(from_target);
+        let attempt = timeout(RESTORE_IDLE_TIMEOUT, rx).await;
+        if stalled {
+            return Err(other("lecture interrompue : la destination ne répond plus"));
+        }
+        let attempt = attempt
             .map_err(|_| other("lecture interrompue"))?
             .map_err(|_| other("lecture interrompue"))?
             .map_err(|e| other(format!("écriture impossible : {e}")))?;
@@ -547,6 +570,63 @@ mod tests {
         assert_eq!(decoded_name("a.jpg"), "a.jpg");
         assert!(encoding_of("db/x.sqlite.zst.rnvr", None).compress);
         assert!(!encoding_of("v/a.mp4.rnvr", None).compress);
+    }
+
+    /// A target whose files start, then never end.
+    struct Stalled {
+        senders: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<io::Result<Bytes>>>>,
+    }
+
+    impl Target for Stalled {
+        fn list(
+            &self,
+            _: &str,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<crate::RemoteEntry>, TargetError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn put(
+            &self,
+            _: &str,
+            _: Body,
+        ) -> futures::future::BoxFuture<'_, Result<u64, TargetError>> {
+            Box::pin(async { Ok(0) })
+        }
+        fn get(&self, _: &str) -> futures::future::BoxFuture<'_, Result<Body, TargetError>> {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let _ = tx.try_send(Ok(Bytes::from_static(b"debut")));
+            self.senders.lock().expect("lock").push(tx);
+            Box::pin(async { Ok(rx) })
+        }
+        fn delete(&self, _: &str) -> futures::future::BoxFuture<'_, Result<(), TargetError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn free_bytes(&self) -> futures::future::BoxFuture<'_, Option<u64>> {
+            Box::pin(async { None })
+        }
+        fn describe(&self) -> String {
+            "stalled".to_owned()
+        }
+        fn offsite(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_without_progress_stops() {
+        let dir = tempfile::tempdir().expect("dir");
+        let target = Stalled {
+            senders: std::sync::Mutex::new(Vec::new()),
+        };
+        let to = dir.path().join("a.mp4");
+        let e = tokio::time::timeout(
+            Duration::from_secs(10),
+            fetch(&target, "o/videos/a.mp4", &[], &to),
+        )
+        .await
+        .expect("stops on its own")
+        .expect_err("stalled");
+        assert!(e.message.contains("ne répond plus"), "{}", e.message);
+        assert!(!to.exists() && !part_of(&to).exists());
     }
 
     #[tokio::test]

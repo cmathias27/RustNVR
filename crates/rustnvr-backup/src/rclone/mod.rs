@@ -39,9 +39,12 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shortest time between two starts of `rclone rcd`.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
-/// Failed starts in a row beyond which we stop retrying: a dead rclone must
-/// not loop forever.
+/// Failed starts in a row beyond which we wait [`FAILED_COOLDOWN`] before
+/// the next try: a dead rclone must not loop every minute.
 const MAX_RESTART_FAILURES: u64 = 5;
+/// Wait after [`MAX_RESTART_FAILURES`] failed starts in a row before trying
+/// again (rclone may have been repaired meanwhile).
+const FAILED_COOLDOWN: Duration = Duration::from_secs(600);
 /// Longest wait for an OAuth authorization, from its start.
 pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(600);
 /// Name of the question rclone asks before an OAuth authorization.
@@ -242,12 +245,10 @@ fn check_name(name: &str) -> Result<(), TargetError> {
     }
 }
 
-/// The `rclone rcd` running, and its password file (owner only, removed at
-/// stop: never in environment variables).
+/// The `rclone rcd` running.
 struct Running {
     child: tokio::process::Child,
     client: Client,
-    pass_file: PathBuf,
 }
 
 /// How to call the `rclone rcd` running.
@@ -324,7 +325,8 @@ struct Daemon {
     running: Option<Running>,
     last_start: Option<Instant>,
     stopped: bool,
-    /// Failed starts in a row; stops retrying beyond [`MAX_RESTART_FAILURES`].
+    /// Failed starts in a row; beyond [`MAX_RESTART_FAILURES`], the next
+    /// try waits [`FAILED_COOLDOWN`].
     start_failures: u64,
 }
 
@@ -339,7 +341,6 @@ struct Pending {
 pub struct Rclone {
     program: PathBuf,
     config_file: PathBuf,
-    data_dir: PathBuf,
     http: reqwest::Client,
     daemon: Mutex<Daemon>,
     /// `rclone authorize` commands asked by a `config_token` question, by
@@ -389,11 +390,10 @@ fn create_private(path: &Path) -> std::io::Result<()> {
 impl Rclone {
     /// rclone `program`, its services in `config_file` (created owner only
     /// when needed). Nothing is started yet.
-    pub fn new(program: PathBuf, config_file: PathBuf, data_dir: PathBuf) -> std::sync::Arc<Self> {
+    pub fn new(program: PathBuf, config_file: PathBuf) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             program,
             config_file,
-            data_dir,
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
@@ -428,9 +428,12 @@ impl Rclone {
             }
             d.running = None;
         }
-        if d.start_failures >= MAX_RESTART_FAILURES {
+        if d.start_failures >= MAX_RESTART_FAILURES
+            && d.last_start.is_some_and(|t| t.elapsed() < FAILED_COOLDOWN)
+        {
             return Err(TargetError::unavailable(
-                "rclone a échoué trop de fois au démarrage : vérifiez son installation",
+                "rclone a échoué plusieurs fois au démarrage : vérifiez son installation ; \
+                 nouvel essai dans dix minutes",
             ));
         }
         if d.last_start.is_some_and(|t| t.elapsed() < RESTART_EVERY) {
@@ -471,17 +474,11 @@ impl Rclone {
             .port();
         let user = random_hex(8)?;
         let pass = Secret::new(random_hex(24)?);
-        // The daemon listens on 127.0.0.1 only; its password goes into a
-        // private file (`--rc-passfile`), never in environment variables
-        // (which every local user can read in /proc).
-        let pass_file = self.data_dir.join(format!("rclone-rc-{port}.pass"));
-        create_private(&pass_file).map_err(|e| {
-            TargetError::unavailable(format!("rclone : fichier de mot de passe ({e})"))
-        })?;
-        std::fs::write(&pass_file, pass.expose()).map_err(|e| {
-            let _ = std::fs::remove_file(&pass_file);
-            TargetError::unavailable(format!("rclone : fichier de mot de passe ({e})"))
-        })?;
+        // The daemon listens on 127.0.0.1 only. Its user and password go
+        // through its environment (`RCLONE_RC_USER`, `RCLONE_RC_PASS`):
+        // `/proc/<pid>/environ` is readable by the same user only, whereas
+        // arguments are visible to every local user. rclone has no
+        // password file option.
         // Below the recording: `nice` when the system has it.
         let nice = Path::new("/usr/bin/nice");
         let mut cmd = if nice.exists() {
@@ -494,10 +491,8 @@ impl Rclone {
         cmd.arg("rcd")
             .arg(format!("--rc-addr=127.0.0.1:{port}"))
             .arg("--rc-serve")
-            .arg("--rc-user")
-            .arg(&user)
-            .arg("--rc-passfile")
-            .arg(&pass_file)
+            .env("RCLONE_RC_USER", &user)
+            .env("RCLONE_RC_PASS", pass.expose())
             .env("RCLONE_CONFIG", &self.config_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -542,11 +537,7 @@ impl Rclone {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         tracing::info!("rclone started");
-        Ok(Running {
-            child,
-            client,
-            pass_file,
-        })
+        Ok(Running { child, client })
     }
 
     /// Stops the daemon (and an authorization running) for good.
@@ -557,9 +548,6 @@ impl Rclone {
         if let Some(mut r) = d.running.take() {
             let _ = r.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), r.child.wait()).await;
-            let _ = std::fs::remove_file(&r.pass_file);
-            let _ = std::fs::remove_file(format!("{}-wal", r.pass_file.display()));
-            let _ = std::fs::remove_file(format!("{}-shm", r.pass_file.display()));
         }
     }
 
@@ -898,11 +886,7 @@ pub(crate) mod tests {
             eprintln!("rclone absent: test skipped");
             return None;
         }
-        Some(Rclone::new(
-            program,
-            dir.join("rclone.ui.conf"),
-            dir.to_path_buf(),
-        ))
+        Some(Rclone::new(program, dir.join("rclone.ui.conf")))
     }
 
     #[test]

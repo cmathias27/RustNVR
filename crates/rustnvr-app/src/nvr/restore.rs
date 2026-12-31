@@ -888,35 +888,62 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
         remove_staged(&staged);
         return false;
     }
+    // The current database kept by a second name (a hard link, or a copy):
+    // `rustnvr.db` itself stays in place until the atomic rename.
+    let unstage = |staged: &Path| {
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::rename(with_suffix(staged, s), with_suffix(&restored, s));
+        }
+    };
+    let mut linked: Vec<PathBuf> = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
         let from = with_suffix(&current, suffix);
-        if from.exists()
-            && let Err(e) = std::fs::rename(&from, with_suffix(&kept, suffix))
-        {
-            warn!(error = %e, "restored database not used: the current one cannot be set aside");
-            // Put the staged one back so nothing is lost.
-            for s in ["", "-wal", "-shm"] {
-                let _ = std::fs::rename(with_suffix(&staged, s), with_suffix(&restored, s));
+        if !from.exists() {
+            continue;
+        }
+        let to = with_suffix(&kept, suffix);
+        let done =
+            std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(|_| ()));
+        if let Err(e) = done {
+            warn!(error = %e, "restored database not used: the current one cannot be kept");
+            for l in &linked {
+                let _ = std::fs::remove_file(l);
             }
+            let _ = std::fs::remove_file(&to);
+            unstage(&staged);
             return false;
         }
+        linked.push(to);
+    }
+    // The sidecars of the current database would be read with the restored
+    // one: removed (kept under the second name).
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(with_suffix(&current, suffix));
     }
     match std::fs::rename(&staged, &current) {
         Ok(()) => {
             for suffix in ["-wal", "-shm"] {
-                let _ =
-                    std::fs::rename(with_suffix(&staged, suffix), with_suffix(&current, suffix));
+                let from = with_suffix(&staged, suffix);
+                if from.exists() {
+                    let _ = std::fs::rename(from, with_suffix(&current, suffix));
+                }
             }
             info!(kept = %kept.display(), "restored database in use, the previous one kept");
             true
         }
         Err(e) => {
             warn!(error = %e, "restored database not used");
-            // Restore the current database we set aside.
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::rename(with_suffix(&kept, suffix), with_suffix(&current, suffix));
+            // The current database is still in place: its sidecars back.
+            for suffix in ["-wal", "-shm"] {
+                let from = with_suffix(&kept, suffix);
+                if from.exists() {
+                    let _ =
+                        std::fs::hard_link(&from, with_suffix(&current, suffix)).or_else(|_| {
+                            std::fs::copy(&from, with_suffix(&current, suffix)).map(|_| ())
+                        });
+                }
             }
-            remove_staged(&staged);
+            unstage(&staged);
             false
         }
     }
@@ -970,6 +997,15 @@ mod tests {
             .filter(|n| n.starts_with("rustnvr.db.before-restore-"))
             .collect();
         assert_eq!(kept.len(), 3, "{kept:?}");
+        let base = kept
+            .iter()
+            .find(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
+            .expect("kept database");
+        assert_eq!(std::fs::read(d.join(base)).expect("read"), b"old");
+        assert_eq!(
+            std::fs::read(d.join(format!("{base}-wal"))).expect("read"),
+            b"old wal"
+        );
         assert!(kept.iter().any(|n| n.ends_with("-wal")));
         assert!(kept.iter().any(|n| n.ends_with("-shm")));
     }
@@ -980,10 +1016,25 @@ mod tests {
         let d = dir.path();
         std::fs::write(d.join("rustnvr.db"), b"old").expect("write");
         std::fs::write(d.join(RESTORED_DB), b"new").expect("write");
+        std::fs::write(d.join("rustnvr.db-wal"), b"old wal").expect("write");
         assert!(apply_restored_database(d));
         assert_eq!(std::fs::read(d.join("rustnvr.db")).expect("read"), b"new");
         assert!(!d.join(RESTORED_DB).exists());
+        // The old write-ahead log is not read with the restored database.
+        assert!(!d.join("rustnvr.db-wal").exists());
         // No intermediate state leaves the folder without a database.
         assert!(d.join("rustnvr.db").exists());
+    }
+
+    #[test]
+    fn a_restored_database_that_cannot_be_put_in_place_changes_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let d = dir.path();
+        std::fs::write(d.join(RESTORED_DB), b"new").expect("write");
+        // `rustnvr.db` is a folder: the rename onto it fails.
+        std::fs::create_dir(d.join("rustnvr.db")).expect("mkdir");
+        assert!(!apply_restored_database(d));
+        assert!(d.join("rustnvr.db").is_dir());
+        assert_eq!(std::fs::read(d.join(RESTORED_DB)).expect("read"), b"new");
     }
 }
