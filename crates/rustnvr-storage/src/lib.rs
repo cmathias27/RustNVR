@@ -2156,6 +2156,68 @@ impl Database {
         Ok(())
     }
 
+    /// Up to `n` files sent by `job` under `prefix`, drawn at random, with
+    /// their size.
+    pub async fn backup_sample(
+        &self,
+        job: &str,
+        prefix: &str,
+        n: u32,
+    ) -> Result<Vec<(String, u64)>, DbError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT path, bytes FROM backup_files WHERE job = ?1 AND path >= ?2 AND path < ?2 || char(1114111) \
+             ORDER BY random() LIMIT ?3",
+        )
+        .bind(job)
+        .bind(prefix)
+        .bind(n)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(p, b)| (p, u64::try_from(b).unwrap_or(0)))
+            .collect())
+    }
+
+    /// After a restored database replaced the previous one: the sessions
+    /// and what the backup jobs knew they sent are forgotten (the first full
+    /// pass lists the targets again).
+    pub async fn forget_after_restore(&self) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM sessions",
+            "DELETE FROM backup_files",
+            "DELETE FROM backup_pending_deletes",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the database file `path` is sound (`PRAGMA integrity_check`).
+    /// Opening it may write next to it (`-wal`, `-shm`): give a copy.
+    pub async fn check_file(path: &Path) -> Result<(), DbError> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        let answer: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await?;
+        pool.close().await;
+        if answer == "ok" {
+            Ok(())
+        } else {
+            Err(DbError::Io(std::io::Error::other(format!(
+                "base abîmée : {answer}"
+            ))))
+        }
+    }
+
     /// Forgets what `job` sent (the job was removed; its files stay on the
     /// destination).
     pub async fn backup_forget_job(&self, job: &str) -> Result<(), DbError> {

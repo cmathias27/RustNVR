@@ -1502,6 +1502,9 @@ pub struct BackupJob {
     /// Alert after this many hours without a successful pass.
     #[serde(default = "default_alert_after_hours")]
     pub alert_after_hours: u32,
+    /// A few files read back and decoded every this many days.
+    #[serde(default = "default_verify_every_days")]
+    pub verify_every_days: u32,
     /// Taken over from the automatic backup of the configuration
     /// (`backup.ui.toml`): writes in `.rustnvr-backups` under the old names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1522,6 +1525,10 @@ fn default_database_every_hours() -> u32 {
 
 fn default_alert_after_hours() -> u32 {
     24
+}
+
+fn default_verify_every_days() -> u32 {
+    7
 }
 
 /// Where a backup job writes.
@@ -1721,6 +1728,7 @@ impl BackupJobsConfig {
                 "copie de la base toutes les (heures)",
             );
             range(j.alert_after_hours, 1, 720, "alerte après (heures)");
+            range(j.verify_every_days, 1, 30, "vérification tous les (jours)");
             if let Some(d) = j.config_every_days {
                 range(d, 1, 30, "configuration tous les (jours)");
             }

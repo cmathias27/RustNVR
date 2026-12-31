@@ -40,7 +40,7 @@ const HOUR_MS: i64 = 3_600_000;
 /// Names of the automatic backups of the configuration made before the
 /// backup jobs, at the root of the target (kept for the job that took them
 /// over).
-const LEGACY_PREFIX: &str = "rustnvr-config-";
+pub(crate) const LEGACY_PREFIX: &str = "rustnvr-config-";
 
 /// What a job is.
 #[derive(Clone, Debug)]
@@ -63,6 +63,17 @@ pub struct JobSpec {
 enum Command {
     RunNow,
     Confirm,
+    Verify,
+}
+
+/// Files read back by a check.
+const VERIFY_FILES: u32 = 5;
+
+/// What the last check found, kept next to the scratch files.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct VerifyRecord {
+    at_ms: i64,
+    problem: Option<String>,
 }
 
 /// A running job.
@@ -82,30 +93,34 @@ pub struct JobHandle {
 
 /// What a manifest holds.
 #[derive(Debug, Serialize, Deserialize)]
-struct Manifest {
-    format: u32,
-    origin: String,
-    rustnvr: String,
-    created_ms: i64,
-    key: Option<WrappedKey>,
+pub(crate) struct Manifest {
+    pub(crate) format: u32,
+    pub(crate) origin: String,
+    pub(crate) rustnvr: String,
+    pub(crate) created_ms: i64,
+    pub(crate) key: Option<WrappedKey>,
     /// The cameras of the sender, `{ "id", "name" }`: rewritten when the
     /// list changes.
     #[serde(default)]
-    cameras: Vec<ManifestCamera>,
+    pub(crate) cameras: Vec<ManifestCamera>,
     /// The installation writing under this origin.
     #[serde(default)]
-    installation: Option<String>,
+    pub(crate) installation: Option<String>,
     /// Keys the files written before were encrypted with (the key of an
     /// installation set up again), newest first.
     #[serde(default)]
-    previous_keys: Vec<WrappedKey>,
+    pub(crate) previous_keys: Vec<WrappedKey>,
+    /// The passphrase encrypted with the master key (a blob, base64): the
+    /// recovery code alone opens the configurations too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) passphrase: Option<String>,
 }
 
 /// One camera named in the manifest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct ManifestCamera {
-    id: String,
-    name: String,
+pub(crate) struct ManifestCamera {
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 /// Previous keys kept in a manifest at most.
@@ -131,7 +146,7 @@ fn stamp_now() -> String {
 }
 
 /// Time of a `YYYYMMDD-HHMMSS` stamp (local time) found after `prefix`.
-fn stamp_ms(name: &str, prefix: &str) -> Option<i64> {
+pub(crate) fn stamp_ms(name: &str, prefix: &str) -> Option<i64> {
     let stamp = name.rsplit('/').next()?.strip_prefix(prefix)?.get(..15)?;
     let dt = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", stamp).ok()?;
     Some(
@@ -390,6 +405,11 @@ impl JobHandle {
         let _ = self.commands.try_send(Command::Confirm);
     }
 
+    /// Reads a few files of the backup back now.
+    pub fn verify_now(&self) {
+        let _ = self.commands.try_send(Command::Verify);
+    }
+
     /// The state of the job.
     pub fn status(&self) -> watch::Receiver<JobStatus> {
         self.status.clone()
@@ -475,6 +495,13 @@ impl Job {
         let mut retry: Option<(Instant, Duration)> = None;
         // Scheduled: the window whose pass is done.
         let mut done_window: Option<jiff::Timestamp> = None;
+        let record = self.verify_record().await;
+        if let Some(r) = record {
+            self.update(|s| {
+                s.last_verify_ms = Some(r.at_ms);
+                s.verify_problem = r.problem;
+            });
+        }
         loop {
             let (due, due_ms) = self.next_due(next_full, next_light, retry, done_window);
             self.update(|s| s.next_pass_ms = due_ms);
@@ -498,6 +525,13 @@ impl Job {
                     Command::Confirm => {
                         self.confirmed = true;
                         Some((false, true))
+                    }
+                    Command::Verify => {
+                        tokio::select! {
+                            () = self.verify() => {}
+                            () = cancel.cancelled() => return,
+                        }
+                        None
                     }
                 },
                 () = tokio::time::sleep(sleep) => {
@@ -538,6 +572,12 @@ impl Job {
                     }
                     if complete && let Some(w) = window {
                         done_window = Some(w.timestamp());
+                    }
+                    if self.verify_due().await {
+                        tokio::select! {
+                            () = self.verify() => {}
+                            () = cancel.cancelled() => return,
+                        }
                     }
                 }
                 Err(_) => {
@@ -823,7 +863,20 @@ impl Job {
         let up_to_date = match &current {
             None => false,
             Some(m) => {
+                // The passphrase it holds is ours (written by older versions
+                // without it).
+                let same_passphrase = match (&self.spec.key, &pass) {
+                    (Some(k), Some(p)) => {
+                        m.passphrase
+                            .as_deref()
+                            .and_then(|b| crate::restore::open_passphrase(k, b))
+                            .as_deref()
+                            == Some(p.as_str())
+                    }
+                    _ => true,
+                };
                 m.installation.is_some()
+                    && same_passphrase
                     && match &ours {
                         Some(k) => opened.as_ref() == Some(k),
                         None => true,
@@ -865,11 +918,140 @@ impl Job {
                     .collect(),
                 installation: Some(self.spec.installation.clone()),
                 previous_keys: previous,
+                passphrase: match (&self.spec.key, &pass) {
+                    (Some(k), Some(p)) => crate::restore::seal_passphrase(k, p),
+                    _ => None,
+                },
             };
             let data = serde_json::to_vec_pretty(&manifest).map_err(|e| other(e.to_string()))?;
             self.target.put(&path, body_from_bytes(data.into())).await?;
         }
         self.manifest_ok = true;
+        Ok(())
+    }
+
+    fn verify_file(&self) -> PathBuf {
+        self.sources
+            .scratch_dir()
+            .join(format!(".{}.last-verify", self.spec.id))
+    }
+
+    async fn verify_record(&self) -> Option<VerifyRecord> {
+        let file = self.verify_file();
+        blocking(move || std::fs::read(file).ok())
+            .await
+            .flatten()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    /// A check is due (every `verify_every_days`).
+    async fn verify_due(&self) -> bool {
+        let days = i64::from(self.config().verify_every_days.max(1));
+        self.verify_record()
+            .await
+            .is_none_or(|r| now_ms() >= r.at_ms + days * DAY_MS - HOUR_MS)
+    }
+
+    /// Reads a few files back (decoded whole: the tags of the encryption
+    /// prove them intact) and opens the newest configuration; the result
+    /// goes in the status, and is kept.
+    async fn verify(&mut self) {
+        let result = self.verify_files().await;
+        if let Err(e) = &result
+            && e.kind == TargetErrorKind::Unavailable
+        {
+            // Not a problem of the backup: checked when it is back.
+            self.fail(e);
+            return;
+        }
+        let record = VerifyRecord {
+            at_ms: now_ms(),
+            problem: result.err().map(|e| e.message),
+        };
+        match &record.problem {
+            Some(p) => tracing::warn!(job = %self.spec.id, problem = %p, "backup check failed"),
+            None => tracing::info!(job = %self.spec.id, "backup checked"),
+        }
+        let (at, problem) = (record.at_ms, record.problem.clone());
+        self.update(|s| {
+            s.last_verify_ms = Some(at);
+            s.verify_problem = problem;
+        });
+        let file = self.verify_file();
+        if let Ok(data) = serde_json::to_vec(&record) {
+            blocking(move || {
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(file, data);
+            })
+            .await;
+        }
+    }
+
+    async fn verify_files(&mut self) -> Result<(), TargetError> {
+        let mut keys: Vec<MasterKey> = self.spec.key.iter().cloned().collect();
+        let passphrase = self.spec.passphrase.clone();
+        if !self.config().legacy
+            && let Some(p) = &passphrase
+            && let Some(m) =
+                crate::restore::read_manifest(self.target.as_ref(), &self.spec.origin).await?
+        {
+            keys.extend(crate::restore::previous_keys(&m, p).await);
+        }
+        let sample = self
+            .ledger
+            .sample(&self.origin_prefix(), VERIFY_FILES)
+            .await
+            .map_err(other)?;
+        for (path, bytes) in sample {
+            let read = crate::restore::read_into(self.target.as_ref(), &path, &keys, || {
+                Ok(crate::restore::Probe::default())
+            })
+            .await;
+            let (n, probe) = match read {
+                Ok(r) => r,
+                Err(e) if e.kind == TargetErrorKind::Unavailable => return Err(e),
+                Err(e) if e.kind == TargetErrorKind::NotFound => {
+                    return Err(other(format!("« {path} » manque sur la sauvegarde")));
+                }
+                Err(e) => return Err(other(format!("« {path} » : {}", e.message))),
+            };
+            if parse_video_path(&path).is_some() {
+                if probe.head.get(4..8) != Some(b"ftyp".as_slice()) {
+                    return Err(other(format!("« {path} » : ce n'est pas une vidéo MP4")));
+                }
+                if n != bytes {
+                    return Err(other(format!("« {path} » : {n} octets au lieu de {bytes}")));
+                }
+            }
+        }
+        if self.config().contents.config
+            && let Some(p) = passphrase
+        {
+            let prefix = if self.config().legacy {
+                LEGACY_PREFIX.to_owned()
+            } else {
+                self.remote("config/")
+            };
+            let newest = self
+                .target
+                .list(&prefix)
+                .await?
+                .into_iter()
+                .map(|e| e.path)
+                .filter(|p| p.ends_with(".rnvrbak"))
+                .max();
+            if let Some(path) = newest {
+                let data = read_body(self.target.get(&path).await?)
+                    .await
+                    .map_err(|e| other(format!("dernière configuration : {e}")))?;
+                self.sources
+                    .open_config(data, p)
+                    .await
+                    .map_err(|e| other(format!("dernière configuration : {e}")))?;
+            }
+        }
         Ok(())
     }
 
@@ -1688,6 +1870,7 @@ mod tests {
             keep_databases: 14,
             database_every_hours: 24,
             alert_after_hours: 24,
+            verify_every_days: 7,
             legacy: false,
         }
     }
@@ -2054,6 +2237,8 @@ mod tests {
         assert_eq!(
             std::fs::read_dir(s.sources.scratch_dir())
                 .expect("dir")
+                .flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
                 .count(),
             0,
             "temporary copy removed"
@@ -2611,5 +2796,183 @@ mod tests {
             .position(|p| p.ends_with("20261231T235900.000Z.mp4"))
             .expect("sent");
         assert!(at < 299, "sent among the catch-up, not after it: {at}");
+    }
+
+    /// The beginning of an MP4 file, enough for the checks.
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2 rest of a segment";
+
+    fn encrypted_spec(contents: BackupContents, key: &MasterKey) -> JobSpec {
+        let mut config = job(BackupMode::Instant, contents, BackupRetention::Follow);
+        config.encrypt = true;
+        let mut sp = spec(config);
+        sp.key = Some(key.clone());
+        sp.passphrase = Some("une phrase".to_owned());
+        sp
+    }
+
+    async fn verified(h: &JobHandle, done: impl Fn(&JobStatus) -> bool) -> JobStatus {
+        let mut rx = h.status();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let s = rx.borrow_and_update().clone();
+                if done(&s) {
+                    return s;
+                }
+                rx.changed().await.expect("status");
+            }
+        })
+        .await
+        .expect("checked in time")
+    }
+
+    #[tokio::test]
+    async fn verification_finds_a_damaged_file() {
+        let s = setup();
+        let seg = segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        std::fs::write(&seg, MP4).expect("write");
+        let key = MasterKey::generate().expect("key");
+        let h = JobHandle::spawn(
+            encrypted_spec(VIDEOS, &key),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        // Checked after the first pass.
+        let st = verified(&h, |s| s.last_verify_ms.is_some()).await;
+        assert_eq!(st.verify_problem, None);
+        let remote = s
+            .dest
+            .join("maison/videos/jardin/2026-12-31/20261231T101500.000Z.mp4.rnvr");
+        let mut data = std::fs::read(&remote).expect("read");
+        let last = data.len() - 20;
+        data[last] ^= 0x40;
+        std::fs::write(&remote, data).expect("write");
+        h.verify_now();
+        let st = verified(&h, |s| s.verify_problem.is_some()).await;
+        assert!(
+            st.verify_problem
+                .as_deref()
+                .is_some_and(|p| p.contains("20261231T101500.000Z.mp4")),
+            "{st:?}"
+        );
+        // Kept: a new start shows it at once.
+        h.stop().await;
+        let h = JobHandle::spawn(
+            encrypted_spec(VIDEOS, &key),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        let st = verified(&h, |s| s.last_verify_ms.is_some()).await;
+        assert!(st.verify_problem.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_recovery_code_alone_opens_the_configuration() {
+        let s = setup();
+        let key = MasterKey::generate().expect("key");
+        let contents = BackupContents {
+            config: true,
+            ..VIDEOS
+        };
+        let h = JobHandle::spawn(
+            encrypted_spec(contents, &key),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        let text =
+            std::fs::read_to_string(s.dest.join("maison/rustnvr-backup.json")).expect("manifest");
+        assert!(!text.contains("une phrase"));
+        let opened = crate::restore::open(
+            s.target.as_ref(),
+            None,
+            crate::restore::Access::RecoveryCode(key.recovery_code()),
+        )
+        .await
+        .expect("open");
+        assert_eq!(opened.origin, "maison");
+        assert_eq!(opened.passphrase.as_deref(), Some("une phrase"));
+        let cat = crate::restore::catalog(s.target.as_ref(), &opened)
+            .await
+            .expect("catalog");
+        assert_eq!(cat.configs.len(), 1);
+        assert!(cat.configs[0].at_ms.is_some());
+        // Another key does not open it.
+        let other = MasterKey::generate().expect("key");
+        assert!(
+            crate::restore::open(
+                s.target.as_ref(),
+                Some("maison"),
+                crate::restore::Access::RecoveryCode(other.recovery_code()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            crate::restore::open(
+                s.target.as_ref(),
+                Some("maison"),
+                crate::restore::Access::Passphrase("mauvaise".to_owned()),
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_of_a_previous_key_is_restored() {
+        let s = setup();
+        let seg = segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        std::fs::write(&seg, MP4).expect("write");
+        let (k1, k2) = (
+            MasterKey::generate().expect("key"),
+            MasterKey::generate().expect("key"),
+        );
+        let h = JobHandle::spawn(
+            encrypted_spec(VIDEOS, &k1),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        h.stop().await;
+        let h = JobHandle::spawn(
+            encrypted_spec(VIDEOS, &k2),
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        let opened = crate::restore::open(
+            s.target.as_ref(),
+            Some("maison"),
+            crate::restore::Access::Passphrase("une phrase".to_owned()),
+        )
+        .await
+        .expect("open");
+        assert_eq!(opened.keys.len(), 2);
+        let cat = crate::restore::catalog(s.target.as_ref(), &opened)
+            .await
+            .expect("catalog");
+        assert_eq!(cat.cameras.len(), 1);
+        assert_eq!(cat.cameras[0].days[0].files, 1);
+        let path = "maison/videos/jardin/2026-12-31/20261231T101500.000Z.mp4.rnvr";
+        let to = s.rec.join("back.mp4");
+        crate::restore::fetch(s.target.as_ref(), path, &opened.keys, &to)
+            .await
+            .expect("fetch");
+        assert_eq!(std::fs::read(&to).expect("read"), MP4);
     }
 }

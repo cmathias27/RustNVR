@@ -11,6 +11,7 @@ pub mod folder;
 pub mod key;
 pub mod ledger;
 pub mod object;
+pub mod restore;
 pub mod rustnvr;
 pub mod sources;
 pub mod status;

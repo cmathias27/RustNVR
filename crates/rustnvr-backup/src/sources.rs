@@ -53,4 +53,13 @@ pub trait Sources: Send + Sync {
     }
     /// A folder for temporary files (database copies).
     fn scratch_dir(&self) -> PathBuf;
+    /// Whether the configuration backup `data` opens with `passphrase`
+    /// (the error says why not).
+    fn open_config(
+        &self,
+        _data: Vec<u8>,
+        _passphrase: String,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }

@@ -35,4 +35,8 @@ pub struct JobStatus {
     pub unbackable: Vec<String>,
     /// When the next pass is due.
     pub next_pass_ms: Option<i64>,
+    /// End of the last check that the backup reads back.
+    pub last_verify_ms: Option<i64>,
+    /// What that check found wrong (French).
+    pub verify_problem: Option<String>,
 }

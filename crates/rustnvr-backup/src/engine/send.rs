@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// Niceness of the worker threads: below recording and the interface.
-const NICE: i32 = 10;
+pub(crate) const NICE: i32 = 10;
 
 struct Request {
     local: PathBuf,

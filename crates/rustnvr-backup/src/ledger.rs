@@ -49,6 +49,9 @@ pub trait Ledger: Send + Sync {
     fn pending_deletes(&self, limit: u32) -> BoxFuture<'_, Result<Vec<String>, String>>;
     /// `path` was deleted from the target.
     fn deleted(&self, path: &str) -> BoxFuture<'_, Result<(), String>>;
+    /// Up to `n` files sent under `prefix`, drawn at random, with their
+    /// size (of the local file).
+    fn sample(&self, prefix: &str, n: u32) -> BoxFuture<'_, Result<Vec<(String, u64)>, String>>;
 }
 
 /// What [`MemoryLedger`] keeps of a file: bytes, start, when sent.
@@ -85,6 +88,27 @@ fn ready<T: Send + 'static>(v: T) -> BoxFuture<'static, T> {
 }
 
 impl Ledger for MemoryLedger {
+    fn sample(&self, prefix: &str, n: u32) -> BoxFuture<'_, Result<Vec<(String, u64)>, String>> {
+        use ring::rand::SecureRandom as _;
+        let mut all: Vec<(String, u64)> = self
+            .files()
+            .iter()
+            .filter(|(p, _)| p.starts_with(prefix))
+            .map(|(p, v)| (p.clone(), v.0))
+            .collect();
+        let rng = ring::rand::SystemRandom::new();
+        let mut out = Vec::new();
+        while !all.is_empty() && out.len() < n as usize {
+            let mut b = [0u8; 4];
+            if rng.fill(&mut b).is_err() {
+                break;
+            }
+            let i = u32::from_le_bytes(b) as usize % all.len();
+            out.push(all.swap_remove(i));
+        }
+        ready(Ok(out))
+    }
+
     fn mark_sent(
         &self,
         path: &str,
@@ -250,6 +274,10 @@ mod tests {
             vec![("videos/b/1.mp4".to_owned(), 30)]
         );
         assert_eq!(l.totals("").await.expect("totals"), (3, 43));
+        let drawn = l.sample("videos/", 5).await.expect("sample");
+        assert_eq!(drawn.len(), 2);
+        assert!(drawn.iter().all(|(p, _)| p.starts_with("videos/")));
+        assert_eq!(l.sample("", 1).await.expect("sample").len(), 1);
         l.add_deletes(&["videos/a/1.mp4".to_owned(), "nope".to_owned()], 9)
             .await
             .expect("add");
