@@ -194,7 +194,7 @@ export function EventsPage() {
   if (events.error instanceof UnavailableError) {
     return (
       <>
-        <PageHeader title={t('common.events')} />
+        <PageHeader title={t('common.events')} description={t('events.detectedMotionAIIsOptional')} />
         <Card>
           <Unavailable title={t('events.noEventAvailable')} route="GET /api/v1/events">
             {t('events.thisServerDoesNotRecord')}

@@ -5,6 +5,16 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.311 (fork, 2026-12-31)
+
+### Changements
+- **Menu en deux groupes** : « Surveillance » (Centre de contrôle, Caméras, Événements, Images, Vidéos, Timelapses) puis « Système » (Stockage, Sauvegarde, IA, Paramètres, À propos). Même ordre dans le menu du téléphone (« Plus »), le menu Applications et les icônes du mode Bureau. La page ouverte est marquée par une barre en plus de la couleur.
+- **Même en-tête sur chaque page** : l'icône de la page, son titre, une phrase qui dit à quoi elle sert (ajoutée aux Paramètres et à À propos) et les actions principales à droite, qui passent dessous sur un écran étroit.
+- **Messages de confirmation** : « Enregistré », « Supprimé », flux perdu ou revenu… s'affichent quelques secondes dans un coin de l'écran, en plus de la cloche.
+- **Suppressions confirmées dans l'interface** : supprimer une sauvegarde, un service en ligne ou une position PTZ demande confirmation dans une fenêtre de RustNVR, comme partout ailleurs, au lieu de la boîte du navigateur.
+- Boutons, champs, onglets, fenêtres et menus harmonisés : un seul jeu de boutons (principal, secondaire, discret, suppression), survol et clic visibles, focus clavier net, champs au même aspect avec cadre coloré à la saisie ; ombres légères sous les fenêtres et les menus.
+- Chargement des caméras du centre de contrôle en cases grises à la taille des vignettes (plus de saut de mise en page) ; « Réessayer » quand la liste des caméras ne se charge pas ; « Ajouter une caméra » directement dans la liste vide. Aucun changement du moteur ni de l'API.
+
 ## 2026.12.310 (fork, 2026-12-31)
 
 ### Nouveautés

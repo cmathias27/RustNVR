@@ -29,7 +29,7 @@ export function AboutPage() {
   const system = useLive((s) => s.system)
   return (
     <>
-      <PageHeader title={t('about.about')} />
+      <PageHeader title={t('about.about')} description={t('about.pageIntro')} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="space-y-4 p-5">
           <Logo />

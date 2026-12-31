@@ -7,6 +7,7 @@ import { formatBytes, formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { BackupJobView, BackupsView } from '../../types/api'
 import { Button } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Modal'
 import { agoText, atText, whatText } from './words'
 
 const STATES: Record<JobState, { label: string; tone: string; icon: ReactNode }> = {
@@ -41,8 +42,10 @@ export function JobCard({ job, now, onView, onEdit, onRestore }: { job: BackupJo
       setBusy(null)
     }
   }
+  const [asking, setAsking] = useState(false)
   const remove = () => {
-    if (window.confirm(t('backupJobs.deleteConfirm', { name: job.name }))) void act('delete', () => deleteBackupJob(job.id), t('backupJobs.deleted'))
+    setAsking(false)
+    void act('delete', () => deleteBackupJob(job.id), t('backupJobs.deleted'))
   }
   const wait = busy ? t('backupSettings.pleaseWait') : null
   const off = !job.enabled ? t('backupJobs.jobOff') : wait
@@ -139,7 +142,7 @@ export function JobCard({ job, now, onView, onEdit, onRestore }: { job: BackupJo
             <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={wait} onClick={() => void act('test', () => testBackupJob(job.id).then((r) => r.target), '')}>
               {t('backupJobs.test')}
             </Button>
-            <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait} onClick={remove}>
+            <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait} onClick={() => setAsking(true)}>
               {t('common.delete')}
             </Button>
           </div>
@@ -147,6 +150,15 @@ export function JobCard({ job, now, onView, onEdit, onRestore }: { job: BackupJo
         </div>
       )}
       {message && message.text && <p className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</p>}
+      <ConfirmDialog
+        open={asking}
+        danger
+        title={t('backupJobs.deleteTitle')}
+        message={t('backupJobs.deleteConfirm', { name: job.name })}
+        confirmLabel={t('common.delete')}
+        onConfirm={remove}
+        onCancel={() => setAsking(false)}
+      />
     </li>
   )
 }

@@ -4,9 +4,9 @@ import { describeError } from '../../api/client'
 import { setBackupSettings } from '../../api/endpoints'
 import { t } from '../../lib/i18n'
 import type { BackupsView } from '../../types/api'
+import { Field, INPUT } from '../ui/Field'
 import { Button } from '../ui/Button'
 
-const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`backup::MIN_PASSPHRASE`). */
 const MIN_PASSPHRASE = 8
 
@@ -45,29 +45,31 @@ export function PassphraseForm({ view, onSaved }: { view: BackupsView; onSaved: 
     }
   }
   return (
-    <div className="space-y-3">
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!reason) void save()
+      }}
+    >
       <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-sm">
-          {t('backupJobs.origin')}
-          <input className={inputCls} value={origin} onChange={(e) => setOrigin(e.target.value.toLowerCase())} />
-          <span className="mt-1 block text-xs text-muted">{t('backupPage.originHelp')}</span>
-        </label>
-        <label className="text-sm">
-          {view.has_passphrase ? t('backupSettings.newPassphraseEmptyUnchanged') : t('backupSettings.passphrase')}
-          <input type="password" autoComplete="new-password" className={inputCls} value={pass} onChange={(e) => setPass(e.target.value)} />
-        </label>
-        <label className="text-sm">
-          {t('backupSettings.theSameAgain')}
-          <input type="password" autoComplete="new-password" className={inputCls} value={again} onChange={(e) => setAgain(e.target.value)} />
-        </label>
+        <Field label={t('backupJobs.origin')} help={t('backupPage.originHelp')}>
+          <input className={INPUT} value={origin} onChange={(e) => setOrigin(e.target.value.toLowerCase())} />
+        </Field>
+        <Field label={view.has_passphrase ? t('backupSettings.newPassphraseEmptyUnchanged') : t('backupSettings.passphrase')}>
+          <input type="password" autoComplete="new-password" className={INPUT} value={pass} onChange={(e) => setPass(e.target.value)} />
+        </Field>
+        <Field label={t('backupSettings.theSameAgain')}>
+          <input type="password" autoComplete="new-password" className={INPUT} value={again} onChange={(e) => setAgain(e.target.value)} />
+        </Field>
       </div>
       <p className="text-xs text-muted">{t('backupJobs.passphraseHelp')}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" icon={<Save className="size-4" />} disabledReason={reason} onClick={() => void save()}>
+        <Button type="submit" variant="primary" icon={<Save className="size-4" />} disabledReason={reason}>
           {t('common.save')}
         </Button>
         {message && <span className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</span>}
       </div>
-    </div>
+    </form>
   )
 }

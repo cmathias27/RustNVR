@@ -14,11 +14,11 @@ import { PhoneCameras } from '../components/cameras/PhoneCameras'
 import { EventRow } from '../components/events/EventCard'
 import { StorageCard } from '../components/storage/StorageCard'
 import { TimelineCard } from '../components/timeline/TimelineCard'
-import { Button, IconButton } from '../components/ui/Button'
+import { Button, buttonClass, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { useIsViewer } from '../auth/AuthGate'
 import { Segmented } from '../components/ui/Tabs'
-import { EmptyState, ErrorState, LoadingState, Unavailable } from '../components/ui/States'
+import { EmptyState, ErrorState, LoadingState, reloadPage, Skeleton, Unavailable } from '../components/ui/States'
 import { useCapability, useIsDemo, useLive } from '../data/DataContext'
 import { useAsync } from '../hooks/useAsync'
 import { useEvents } from '../hooks/useEvents'
@@ -227,7 +227,7 @@ function LiveFocus({ camera, cameras, ids, heard, onClose }: { camera: Camera; c
         <Button size="sm" icon={<CirclePlay className="size-4" />} onClick={() => navigate(`/playback?camera=${encodeURIComponent(camera.id)}`)}>
           {t('control.playBack')}
         </Button>
-        <Link to={`/cameras/${encodeURIComponent(camera.id)}`} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs text-muted hover:text-fg" title={viewer ? undefined : t('control.cameraPageHelp')}>
+        <Link to={`/cameras/${encodeURIComponent(camera.id)}`} className={buttonClass('secondary', 'sm')} title={viewer ? undefined : t('control.cameraPageHelp')}>
           <Settings2 className="size-3.5" aria-hidden />
           {t('control.cameraPage')}
         </Link>
@@ -368,7 +368,15 @@ export function ControlPage() {
               )}
             </div>
             {!loaded ? (
-              error ? <ErrorState error={error} /> : <LoadingState />
+              error ? (
+                <ErrorState error={error} onRetry={reloadPage} />
+              ) : (
+                <div role="status" aria-label={t('common.loading')} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {[0, 1, 2].map((i) => (
+                    <Skeleton key={i} className="aspect-video w-full rounded-[var(--radius-card)]" />
+                  ))}
+                </div>
+              )
             ) : anyEnabled && enabled.length === 0 ? (
               <Card>
                 <EmptyState title={t('overview.everyCameraIsHidden')} icon={<EyeOff className="size-7" />}>
