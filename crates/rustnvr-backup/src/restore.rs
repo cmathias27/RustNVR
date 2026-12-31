@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::timeout;
+
+/// Longest wait for one file to be read back from a target.
+pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How a backup is opened.
 pub enum Access {
@@ -443,8 +448,9 @@ where
                 let _ = tx.send(attempt);
             })
             .map_err(|e| other(format!("lecture impossible : {e}")))?;
-        let attempt = rx
+        let attempt = timeout(RESTORE_TIMEOUT, rx)
             .await
+            .map_err(|_| other("lecture interrompue"))?
             .map_err(|_| other("lecture interrompue"))?
             .map_err(|e| other(format!("écriture impossible : {e}")))?;
         match attempt {

@@ -102,7 +102,23 @@ pub fn new_code(origin: &str) -> Result<(String, String), String> {
 
 /// The identifier of camera `camera` of `origin` here: `<origin>__<camera>`
 /// (`None` when it would not be a valid camera identifier).
+///
+/// The camera name sent by an origin is validated on its own: it must not
+/// hold the `__` separator (which would collide with the origin/camera split
+/// and let one origin index an arbitrary camera name under another origin's
+/// id), nor `.`/`..`, and only camera characters.
 pub fn received_camera_id(origin: &str, camera: &str) -> Option<String> {
+    if camera.is_empty()
+        || camera.contains("__")
+        || camera.contains('/')
+        || camera.contains('\\')
+        || camera == "." || camera == ".."
+        || !camera
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+    {
+        return None;
+    }
     let id = format!("{origin}__{camera}");
     rustnvr_core::CameraId::new(id.as_str()).ok()?;
     Some(id)
@@ -224,6 +240,50 @@ impl ApiState {
             .receiver
             .clone()
     }
+}
+
+/// Drops the refused-deletion notes of `disk`, if any: a file sent back is
+/// no longer waiting to be deleted by the hourly cleanup.
+fn drop_tombstone(root: &FsPath, disk: &str) {
+    let notes = root.join(TOMBSTONES);
+    let Ok(text) = std::fs::read_to_string(&notes) else {
+        return;
+    };
+    let mut left = Vec::new();
+    for line in text.lines() {
+        let Ok(t) = serde_json::from_str::<Tombstone>(line) else {
+            continue;
+        };
+        if t.path == disk {
+            continue;
+        }
+        left.push(line.to_owned());
+    }
+    let rest = if left.is_empty() {
+        String::new()
+    } else {
+        left.join("\n") + "\n"
+    };
+    let _ = if rest.is_empty() {
+        std::fs::remove_file(&notes)
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&notes)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, rest.as_bytes()))
+                .map(|_| ())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&notes, rest).map(|_| ())
+        }
+    };
 }
 
 /// The receiver and the origin a request may act on, its token checked.
@@ -442,6 +502,11 @@ pub(crate) async fn put_file(
         tokio::fs::rename(&part, &dest)
             .await
             .map_err(|e| ApiError::internal(format!("écriture : {e}")))?;
+        // A file sent back is no longer a refused deletion: drop its tombstone
+        // so it is not deleted later by the hourly cleanup.
+        let root = root.clone();
+        let disk = disk.clone();
+        tokio::task::spawn_blocking(move || drop_tombstone(&root, &disk));
         Ok(n)
     }
     .await;
@@ -740,5 +805,21 @@ mod tests {
         assert_eq!(code.len(), "rnvr1.maison.".len() + 43);
         assert_eq!(hash, crate::auth::token_hash(&code));
         assert_ne!(new_code("maison").expect("code").0, code);
+    }
+
+    #[test]
+    fn received_camera_rejects_bad_names() {
+        assert_eq!(
+            received_camera_id("maison", "jardin"),
+            Some("maison__jardin".to_owned())
+        );
+        // The separator is refused: an origin cannot index `a` under `maison__a`
+        // through a camera named `maison__a`.
+        assert_eq!(received_camera_id("maison", "maison__a"), None);
+        assert_eq!(received_camera_id("maison", "a/b"), None);
+        assert_eq!(received_camera_id("maison", ".."), None);
+        assert_eq!(received_camera_id("maison", "."), None);
+        assert_eq!(received_camera_id("maison", ""), None);
+        assert_eq!(received_camera_id("maison", "Jardin"), None);
     }
 }

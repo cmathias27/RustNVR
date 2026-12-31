@@ -39,6 +39,9 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shortest time between two starts of `rclone rcd`.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
+/// Failed starts in a row beyond which we stop retrying: a dead rclone must
+/// not loop forever.
+const MAX_RESTART_FAILURES: u64 = 5;
 /// Longest wait for an OAuth authorization, from its start.
 pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(600);
 /// Name of the question rclone asks before an OAuth authorization.
@@ -321,6 +324,8 @@ struct Daemon {
     running: Option<Running>,
     last_start: Option<Instant>,
     stopped: bool,
+    /// Failed starts in a row; stops retrying beyond [`MAX_RESTART_FAILURES`].
+    start_failures: u64,
 }
 
 /// An OAuth authorization waiting for the address pasted.
@@ -423,16 +428,29 @@ impl Rclone {
             }
             d.running = None;
         }
+        if d.start_failures >= MAX_RESTART_FAILURES {
+            return Err(TargetError::unavailable(
+                "rclone a échoué trop de fois au démarrage : vérifiez son installation",
+            ));
+        }
         if d.last_start.is_some_and(|t| t.elapsed() < RESTART_EVERY) {
             return Err(TargetError::unavailable(
                 "rclone s'est arrêté ; nouvel essai dans une minute",
             ));
         }
         d.last_start = Some(Instant::now());
-        let running = self.start().await?;
-        let client = running.client.clone();
-        d.running = Some(running);
-        Ok(client)
+        match self.start().await {
+            Ok(running) => {
+                d.start_failures = 0;
+                let client = running.client.clone();
+                d.running = Some(running);
+                Ok(client)
+            }
+            Err(e) => {
+                d.start_failures += 1;
+                Err(e)
+            }
+        }
     }
 
     /// Starts `rclone rcd` and waits for it to answer.
