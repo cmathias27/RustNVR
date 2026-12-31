@@ -29,6 +29,8 @@ export interface Capabilities {
   backup: boolean
   /** Backup jobs (`/backups`): recordings, pictures, database and configuration copied to a folder or an S3 bucket. */
   backup_jobs?: boolean
+  /** Backups of other RustNVR are received (`/vault`); their videos are read-only cameras. */
+  vault?: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
   ptz?: boolean
   /** Talking through the cameras' loudspeakers (ONVIF backchannel); `/cameras/{id}/talk` tells whether a camera has one. */
@@ -229,6 +231,8 @@ export interface Camera {
   privacy_masks?: number[][]
   /** An ONVIF service is configured: pan, tilt, zoom and presets offered (GET /cameras/{id}/ptz tells whether the camera has them). */
   ptz?: boolean
+  /** A copy received from another RustNVR (name of its origin): read-only, no live view, no detection. */
+  received_from?: string | null
 }
 
 /** Motion detection state of a camera. */
@@ -1445,6 +1449,13 @@ export type BackupTarget =
       /** Sent only to change it; never given back. */
       secret_access_key?: string | null
     }
+  | {
+      type: 'rustnvr'
+      /** Address of the receiver (`https://…`, or `http://` to a private address). */
+      url: string
+      /** Code of the origin given by the receiver; sent only to change it, never given back. */
+      token?: string | null
+    }
 
 /** What a backup job saves. */
 export interface BackupContents {
@@ -1539,6 +1550,44 @@ export interface BackupsView {
   rule_321: Rule321
   /** Storage destinations a folder job may write to. */
   destinations: string[]
+}
+
+/** One origin of the receiver (`GET /vault`); its code is never shown again. */
+export interface VaultOrigin {
+  id: string
+  name: string
+  quota_gb: number | null
+  min_keep_days: number | null
+  max_keep_days: number | null
+  show: boolean
+  bytes: number
+  last_received_ms: number | null
+  /** Cameras received (`<origin>__<camera>`). */
+  cameras: string[]
+}
+
+/** GET /api/v1/vault: receiving the backups of other RustNVR. */
+export interface VaultView {
+  enabled: boolean
+  dir: string
+  default_dir: string
+  origins: VaultOrigin[]
+}
+
+/** Body of `POST /vault/origins` (with `id`) and `PUT /vault/origins/{id}`. */
+export interface VaultOriginInput {
+  id?: string
+  name: string
+  quota_gb: number | null
+  min_keep_days: number | null
+  max_keep_days: number | null
+  show: boolean
+}
+
+/** The code of an origin, given once (`POST /vault/origins`, `POST /vault/origins/{id}/code`). */
+export interface VaultCode {
+  origin: string
+  code: string
 }
 
 /** POST /api/v1/backups/recovery. */

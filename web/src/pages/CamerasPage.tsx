@@ -226,6 +226,7 @@ function RecordAll({ cameras }: { cameras: Camera[] }) {
 }
 
 function Origin({ camera }: { camera: Camera }) {
+  if (camera.received_from) return <Badge tone="info">{t('cameras.receivedFrom', { origin: camera.received_from })}</Badge>
   return camera.managed ? <Badge tone="info">{t('cameras.interface')}</Badge> : <Badge>config.toml</Badge>
 }
 

@@ -71,6 +71,9 @@ import type {
   Timelapse,
   TimelapseRule,
   UpdateStatus,
+  VaultCode,
+  VaultOriginInput,
+  VaultView,
   Webhook,
   WebhookTestResult,
 } from '../types/api'
@@ -473,6 +476,14 @@ export const runBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(
 export const confirmBackupDeletes = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/confirm-deletes`, undefined, 70_000)
 export const testBackupJob = (id: string) => apiSend<{ ok: boolean; target: string }>('POST', `${job(id)}/test`, undefined, 90_000)
 export const getRecoverySheet = (passphrase: string) => apiSend<BackupRecovery>('POST', '/backups/recovery', { passphrase }, 30_000)
+// Receiving the backups of other RustNVR (administrators).
+const vaultOrigin = (id: string) => `/vault/origins/${encodeURIComponent(id)}`
+export const getVault = () => apiGet<VaultView>('/vault', 30_000)
+export const setVault = (enabled: boolean, dir: string | null) => apiSend<VaultView>('PUT', '/vault', { enabled, dir }, 30_000)
+export const createVaultOrigin = (input: VaultOriginInput) => apiSend<VaultView & VaultCode>('POST', '/vault/origins', input, 30_000)
+export const updateVaultOrigin = (id: string, input: VaultOriginInput) => apiSend<VaultView>('PUT', vaultOrigin(id), { ...input, id: undefined }, 30_000)
+export const newVaultCode = (id: string) => apiSend<VaultCode>('POST', `${vaultOrigin(id)}/code`, undefined, 30_000)
+export const deleteVaultOrigin = (id: string, files: boolean) => apiSend<VaultView>('DELETE', `${vaultOrigin(id)}?files=${files}`, undefined, 60_000)
 export const resetPresence = (camera: string, line: string) =>
   apiSend<null>('POST', `/cameras/${encodeURIComponent(camera)}/presence/reset`, { line })
 

@@ -10,6 +10,7 @@ import type { BackupJobView, BackupsView } from '../../types/api'
 import { Button } from '../ui/Button'
 import { BackupJobEditor } from './BackupJobEditor'
 import { RecoverySheet } from './RecoverySheet'
+import { VaultSettings } from './VaultSettings'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`backup::MIN_PASSPHRASE`). */
@@ -206,7 +207,10 @@ export function BackupJobs({ blocked }: { blocked: string | null }) {
   const [view, setView] = useState<BackupsView | null>(null)
   const [editing, setEditing] = useState<BackupJobView | 'new' | null>(null)
   const [sheet, setSheet] = useState(false)
-  const cameras = useLive((s) => s.cameras).map((c) => ({ id: c.id, name: c.name ?? c.id }))
+  // Cameras received from another RustNVR are not backed up from here.
+  const cameras = useLive((s) => s.cameras)
+    .filter((c) => !c.received_from)
+    .map((c) => ({ id: c.id, name: c.name ?? c.id }))
   useEffect(() => {
     if (loaded.data) setView(loaded.data)
   }, [loaded.data])
@@ -261,6 +265,7 @@ export function BackupJobs({ blocked }: { blocked: string | null }) {
           ))}
         </ul>
       )}
+      <VaultSettings />
     </div>
   )
 }
