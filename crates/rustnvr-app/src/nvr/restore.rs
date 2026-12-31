@@ -885,7 +885,7 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
         }
     }
     if !ok {
-        let _ = remove_staged(&staged);
+        remove_staged(&staged);
         return false;
     }
     for suffix in ["", "-wal", "-shm"] {
@@ -916,7 +916,7 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
             for suffix in ["", "-wal", "-shm"] {
                 let _ = std::fs::rename(with_suffix(&kept, suffix), with_suffix(&current, suffix));
             }
-            let _ = remove_staged(&staged);
+            remove_staged(&staged);
             false
         }
     }
