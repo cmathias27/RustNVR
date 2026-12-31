@@ -14,7 +14,7 @@ use crate::backup::{MIN_PASSPHRASE, write_private_bytes};
 use rustnvr_api::ControlError;
 use rustnvr_backup::{
     CameraSource, FolderTarget, JobHandle, JobSpec, JobStatus, Ledger, MasterKey, ObjectTarget,
-    S3Settings, Sources, Target,
+    RustnvrTarget, S3Settings, Sources, Target,
 };
 use rustnvr_core::config::{
     AutoBackupConfig, BackupContents, BackupJob, BackupJobsConfig, BackupMode, BackupRetention,
@@ -688,6 +688,67 @@ impl Sources for AppSources {
         (kind == "thumbnails").then(|| shared.general().motion.events_retention_days)
     }
 
+    fn camera_names(&self) -> futures::future::BoxFuture<'_, Vec<(String, String)>> {
+        Box::pin(async move {
+            let Some(shared) = self.shared.upgrade() else {
+                return Vec::new();
+            };
+            let state = shared.state.lock().await;
+            state
+                .configs
+                .iter()
+                .map(|c| {
+                    let id = c.id.to_string();
+                    let name = c.name.clone().unwrap_or_else(|| id.clone());
+                    (id, name)
+                })
+                .collect()
+        })
+    }
+
+    fn events_of_day(
+        &self,
+        camera: &str,
+        day: &str,
+    ) -> futures::future::BoxFuture<'_, Option<Vec<u8>>> {
+        let camera = camera.to_owned();
+        let day = day.to_owned();
+        Box::pin(async move {
+            let shared = self.shared.upgrade()?;
+            let db = shared.database.as_ref()?;
+            let id = rustnvr_core::CameraId::new(camera).ok()?;
+            let start = jiff::civil::Date::strptime("%Y-%m-%d", &day)
+                .ok()?
+                .at(0, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .ok()?
+                .timestamp()
+                .as_millisecond();
+            let end = start + 86_400_000;
+            let events = db
+                .events(&rustnvr_storage::EventFilter {
+                    camera: Some(id),
+                    from_ms: start,
+                    to_ms: end,
+                    limit: rustnvr_storage::MAX_EVENTS_PER_QUERY,
+                    ..Default::default()
+                })
+                .await
+                .ok()?;
+            // Those that started this day, oldest first, finished only.
+            let mut out = Vec::new();
+            for e in events
+                .iter()
+                .rev()
+                .filter(|e| e.start_ms >= start && e.end_ms.is_some())
+            {
+                out.extend(serde_json::to_vec(e).ok()?);
+                out.push(b'\n');
+            }
+            Some(out)
+        })
+    }
+
     fn events_overlap(
         &self,
         camera: &str,
@@ -757,6 +818,15 @@ async fn target_of(shared: &Shared, job: &BackupJob) -> Result<Arc<dyn Target>, 
             };
             Ok(Arc::new(
                 ObjectTarget::s3(&settings).map_err(|e| e.message)?,
+            ))
+        }
+        BackupTargetConfig::Rustnvr { url, token } => {
+            let code = token
+                .clone()
+                .ok_or_else(|| "code de l'origine manquant".to_owned())?;
+            let origin = shared.backup_jobs.settings().origin;
+            Ok(Arc::new(
+                RustnvrTarget::new(url, &code, &origin).map_err(|e| e.message)?,
             ))
         }
     }
@@ -1055,6 +1125,16 @@ pub(super) async fn save_job(
                 new.secret_access_key
                     .clone_from(&previous.secret_access_key);
             }
+            if let (
+                BackupTargetConfig::Rustnvr { token, .. },
+                BackupTargetConfig::Rustnvr {
+                    token: previous, ..
+                },
+            ) = (&mut job.target, &old.target)
+                && token.as_ref().is_none_or(|t| t.expose().trim().is_empty())
+            {
+                token.clone_from(previous);
+            }
             job.id = id;
             job.legacy = old.legacy;
             *old = job;
@@ -1181,6 +1261,9 @@ pub(super) fn recovery(
                 s.prefix,
                 s.endpoint.as_deref().unwrap_or("Amazon S3")
             ),
+            BackupTargetConfig::Rustnvr { url, .. } => {
+                format!("{} : un autre RustNVR ({url})", j.name)
+            }
         })
         .collect();
     Ok((settings.origin, key.recovery_code(), targets))
@@ -1190,6 +1273,7 @@ pub(super) fn recovery(
 fn target_label(job: &BackupJob) -> String {
     match &job.target {
         BackupTargetConfig::Folder { destination } => format!("stockage « {destination} »"),
+        BackupTargetConfig::Rustnvr { url, .. } => format!("RustNVR distant ({url})"),
         BackupTargetConfig::S3(s) => {
             let place = if s.prefix.is_empty() {
                 s.bucket.clone()
@@ -1208,10 +1292,20 @@ fn target_label(job: &BackupJob) -> String {
     }
 }
 
-/// Where a copy is: `disk:<destination>` or `s3:<service>`.
+/// Whether `job` writes away from the server (a provider, another RustNVR).
+fn offsite(job: &BackupJob) -> bool {
+    matches!(
+        job.target,
+        BackupTargetConfig::S3(_) | BackupTargetConfig::Rustnvr { .. }
+    )
+}
+
+/// Where a copy is: `disk:<destination>`, `s3:<service>` or
+/// `rustnvr:<receiver>`.
 fn medium_of(job: &BackupJob) -> String {
     match &job.target {
         BackupTargetConfig::Folder { destination } => format!("disk:{destination}"),
+        BackupTargetConfig::Rustnvr { url, .. } => format!("rustnvr:{url}"),
         BackupTargetConfig::S3(s) => {
             format!("s3:{}", s.endpoint.as_deref().unwrap_or("aws"))
         }
@@ -1232,9 +1326,7 @@ fn rule_321(sources: &HashSet<String>, jobs: &[BackupJob]) -> rustnvr_api::Rule3
     media.extend(saving.iter().map(|j| medium_of(j)));
     let copies = 1 + u32::try_from(saving.len()).unwrap_or(u32::MAX - 1);
     let media = u32::try_from(media.len()).unwrap_or(u32::MAX);
-    let offsite = saving
-        .iter()
-        .any(|j| matches!(j.target, BackupTargetConfig::S3(_)));
+    let offsite = saving.iter().any(|j| offsite(j));
     rustnvr_api::Rule321 {
         copies,
         media,
@@ -1303,19 +1395,26 @@ pub(super) async fn view(shared: &Shared) -> rustnvr_api::BackupsView {
         .map(|j| {
             let mut job = j.clone();
             let mut has_secret = false;
-            if let BackupTargetConfig::S3(s) = &mut job.target {
-                has_secret = s
-                    .secret_access_key
-                    .as_ref()
-                    .is_some_and(|k| !k.expose().is_empty());
-                s.secret_access_key = None;
+            match &mut job.target {
+                BackupTargetConfig::S3(s) => {
+                    has_secret = s
+                        .secret_access_key
+                        .as_ref()
+                        .is_some_and(|k| !k.expose().is_empty());
+                    s.secret_access_key = None;
+                }
+                BackupTargetConfig::Rustnvr { token, .. } => {
+                    has_secret = token.as_ref().is_some_and(|t| !t.expose().is_empty());
+                    *token = None;
+                }
+                BackupTargetConfig::Folder { .. } => {}
             }
             let (status, alert) = statuses
                 .remove(&j.id)
                 .map_or((None, None), |(s, a)| (Some(status_dto(s)), a));
             rustnvr_api::BackupJobView {
                 target_label: target_label(j),
-                offsite: matches!(j.target, BackupTargetConfig::S3(_)),
+                offsite: offsite(j),
                 job,
                 has_secret,
                 status,

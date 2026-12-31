@@ -3962,11 +3962,13 @@ name = "rustnvr-backup"
 version = "2026.12.305"
 dependencies = [
  "argon2",
+ "axum",
  "base64 0.23.1",
  "bytes",
  "futures",
  "jiff",
  "object_store",
+ "reqwest",
  "ring",
  "rustix",
  "rustnvr-core",
@@ -3976,6 +3978,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "zstd",
 ]
 

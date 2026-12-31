@@ -2,8 +2,8 @@
 
 use super::guard::{GroupCount, RECENT_DAYS, allowed_deletes, group_of};
 use super::paths::{
-    MANIFEST, config_path, database_path, image_path, parse_video_path, segment_start_ms,
-    video_path, with_origin,
+    MANIFEST, config_path, database_path, events_path, image_path, parse_video_path,
+    segment_start_ms, video_path, with_origin,
 };
 use super::plan::{in_window, next_window_start, window_start};
 use super::rate::RateLimit;
@@ -88,6 +88,10 @@ struct Manifest {
     rustnvr: String,
     created_ms: i64,
     key: Option<WrappedKey>,
+    /// The cameras of the sender, `{ "id", "name" }`: rewritten when the
+    /// list changes.
+    #[serde(default)]
+    cameras: Vec<ManifestCamera>,
     /// The installation writing under this origin.
     #[serde(default)]
     installation: Option<String>,
@@ -97,12 +101,21 @@ struct Manifest {
     previous_keys: Vec<WrappedKey>,
 }
 
+/// One camera named in the manifest.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ManifestCamera {
+    id: String,
+    name: String,
+}
+
 /// Previous keys kept in a manifest at most.
 const PREVIOUS_KEYS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Database,
+    /// The events of a day (JSON lines).
+    Events,
     Video,
     Image,
 }
@@ -406,10 +419,19 @@ impl Job {
 
     fn encoding(&self, kind: Kind) -> Encoding {
         let c = self.config();
+        // A receiving RustNVR reads the recordings, pictures and events as
+        // they are (HTTPS protects them on the way); the configuration and
+        // the database stay encrypted with the master key.
+        if self.target.media_in_clear() && kind != Kind::Database {
+            return Encoding {
+                compress: false,
+                key: None,
+            };
+        }
         Encoding {
             compress: match c.compression {
                 Compression::Off => false,
-                Compression::Auto => kind == Kind::Database,
+                Compression::Auto => matches!(kind, Kind::Database | Kind::Events),
                 Compression::Strong => true,
             },
             key: if c.encrypt {
@@ -643,6 +665,9 @@ impl Job {
         if c.contents.database {
             self.database_step().await?;
         }
+        if c.contents.videos && self.still_in_window(forced) {
+            self.events_step(full, forced, offered).await?;
+        }
         let mut complete = true;
         if full && c.contents.videos {
             complete = self.videos_step(forced, offered).await?;
@@ -652,6 +677,110 @@ impl Job {
         }
         self.deletions().await?;
         Ok(complete)
+    }
+
+    /// The events of each camera, one file per day: today and yesterday
+    /// at each pass (they still change), the older days of the recordings
+    /// at a full pass when the ledger does not have them. A receiving
+    /// RustNVR shows them with the received recordings.
+    async fn events_step(
+        &mut self,
+        full: bool,
+        forced: bool,
+        offered: &mut mpsc::Receiver<(String, PathBuf)>,
+    ) -> Result<(), TargetError> {
+        let sources: Vec<CameraSource> = self
+            .sources
+            .cameras()
+            .await
+            .into_iter()
+            .filter(|s| self.wanted_camera(&s.camera) && s.problem.is_none())
+            .collect();
+        let enc = self.encoding(Kind::Events);
+        let now = now_ms();
+        let recent: Vec<String> = [now - DAY_MS, now]
+            .iter()
+            .filter_map(|ms| jiff::Timestamp::from_millisecond(*ms).ok())
+            .map(|t| t.strftime("%Y-%m-%d").to_string())
+            .collect();
+        let scratch = self.sources.scratch_dir();
+        for src in &sources {
+            let mut days = recent.clone();
+            let prefix = self.remote(&format!("events/{}/", src.camera));
+            if full {
+                let sent = self.ledger.sent_under(&prefix).await.map_err(other)?;
+                let dir = src.root.join(&src.camera);
+                let mut older = blocking(move || local_day_names(&dir))
+                    .await
+                    .unwrap_or_default();
+                older.sort();
+                for d in older {
+                    let path = self.remote(&events_path(&src.camera, &d, &enc));
+                    if !days.contains(&d) && !self.beyond_days_name(&d) && !sent.contains_key(&path)
+                    {
+                        days.push(d);
+                    }
+                }
+            }
+            for day in days {
+                if !self.still_in_window(forced) {
+                    return Ok(());
+                }
+                let Some(data) = self.sources.events_of_day(&src.camera, &day).await else {
+                    continue;
+                };
+                let local = scratch.join(format!(
+                    ".{}-events-{}-{day}.jsonl",
+                    self.spec.id, src.camera
+                ));
+                let write = local.clone();
+                let written = blocking(move || {
+                    std::fs::create_dir_all(write.parent().unwrap_or(&write))?;
+                    std::fs::write(&write, data)
+                })
+                .await;
+                if !matches!(written, Some(Ok(()))) {
+                    continue;
+                }
+                let remote = self.remote(&events_path(&src.camera, &day, &enc));
+                let sent = send_file(
+                    self.target.as_ref(),
+                    self.ledger.as_ref(),
+                    &self.worker,
+                    &local,
+                    &remote,
+                    &enc,
+                    Some(now),
+                )
+                .await;
+                blocking(move || std::fs::remove_file(local)).await;
+                match sent {
+                    Ok(SendOutcome::Sent(n)) => self.pass_bytes += n,
+                    Ok(SendOutcome::AlreadyThere) => {}
+                    Err(e) if e.kind == TargetErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                // Segments just finished go in between.
+                if !self.scheduled() {
+                    while let Ok((camera, path)) = offered.try_recv() {
+                        self.send_offered(&camera, path).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a day folder (`YYYY-MM-DD`) is older than a job keeping N
+    /// days keeps.
+    fn beyond_days_name(&self, day: &str) -> bool {
+        let Ok(d) = jiff::civil::Date::strptime("%Y-%m-%d", day) else {
+            return true;
+        };
+        let Ok(z) = d.at(0, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::UTC) else {
+            return true;
+        };
+        self.beyond_days(z.timestamp().as_millisecond() + DAY_MS)
     }
 
     /// Writes the manifest when missing, or when the key or the passphrase
@@ -727,6 +856,13 @@ impl Job {
                 rustnvr: rustnvr_core::release_version().to_owned(),
                 created_ms: current.as_ref().map_or_else(now_ms, |m| m.created_ms),
                 key,
+                cameras: self
+                    .sources
+                    .camera_names()
+                    .await
+                    .into_iter()
+                    .map(|(id, name)| ManifestCamera { id, name })
+                    .collect(),
                 installation: Some(self.spec.installation.clone()),
                 previous_keys: previous,
             };
@@ -1368,6 +1504,8 @@ mod tests {
         scratch: PathBuf,
         images: Mutex<Vec<(String, PathBuf)>>,
         keep_thumbnails: Option<u32>,
+        /// Has events to send.
+        events: AtomicBool,
     }
 
     impl Sources for Fake {
@@ -1402,6 +1540,16 @@ mod tests {
         fn events_overlap(&self, _: &str, _: i64, _: i64) -> BoxFuture<'_, bool> {
             Box::pin(async { true })
         }
+        fn camera_names(&self) -> BoxFuture<'_, Vec<(String, String)>> {
+            Box::pin(async { vec![("jardin".to_owned(), "Jardin".to_owned())] })
+        }
+        fn events_of_day(&self, camera: &str, day: &str) -> BoxFuture<'_, Option<Vec<u8>>> {
+            if !self.events.load(Ordering::Relaxed) {
+                return Box::pin(async { None });
+            }
+            let line = format!("{{\"camera\":\"{camera}\",\"day\":\"{day}\"}}\n");
+            Box::pin(async move { Some(line.into_bytes()) })
+        }
         fn scratch_dir(&self) -> PathBuf {
             self.scratch.clone()
         }
@@ -1413,6 +1561,8 @@ mod tests {
         order: Mutex<Vec<String>>,
         /// Milliseconds each write waits (a slow uplink).
         delay_ms: std::sync::atomic::AtomicU64,
+        /// Imitates a receiving RustNVR.
+        clear: AtomicBool,
     }
 
     impl Target for Recording {
@@ -1450,6 +1600,9 @@ mod tests {
         fn offsite(&self) -> bool {
             false
         }
+        fn media_in_clear(&self) -> bool {
+            self.clear.load(Ordering::Relaxed)
+        }
     }
 
     struct Setup {
@@ -1479,11 +1632,13 @@ mod tests {
             scratch,
             images: Mutex::new(Vec::new()),
             keep_thumbnails: None,
+            events: AtomicBool::new(false),
         });
         let target = Arc::new(Recording {
             inner: FolderTarget::new(dest.clone(), Arc::new(|| None)),
             order: Mutex::new(Vec::new()),
             delay_ms: std::sync::atomic::AtomicU64::new(0),
+            clear: AtomicBool::new(false),
         });
         Setup {
             _dir: dir,
@@ -1977,6 +2132,67 @@ mod tests {
         )
         .expect("decode");
         assert_eq!(back, b"fake mp4");
+    }
+
+    #[tokio::test]
+    async fn a_receiving_rustnvr_gets_media_in_clear_and_events() {
+        let s = setup();
+        s.target.clear.store(true, Ordering::Relaxed);
+        s.sources.events.store(true, Ordering::Relaxed);
+        segment(&s.rec, "2026-12-31", "20261231T101500.000Z.mp4");
+        let key = MasterKey::generate().expect("key");
+        let mut config = job(
+            BackupMode::Instant,
+            BackupContents {
+                database: true,
+                ..VIDEOS
+            },
+            BackupRetention::Follow,
+        );
+        config.encrypt = true;
+        config.compression = Compression::Strong;
+        let mut sp = spec(config);
+        sp.key = Some(key.clone());
+        sp.passphrase = Some("une phrase".to_owned());
+        let h = JobHandle::spawn(
+            sp,
+            s.target.clone(),
+            s.ledger.clone(),
+            s.sources.clone(),
+            CancellationToken::new(),
+        )
+        .expect("spawn");
+        passes(&h, 1).await;
+        // The recording as it is: the receiver plays it.
+        let video = s
+            .dest
+            .join("maison/videos/jardin/2026-12-31/20261231T101500.000Z.mp4");
+        assert_eq!(std::fs::read(&video).expect("plain video"), b"fake mp4");
+        // The database stays encrypted.
+        let files = remote(&s).await;
+        assert!(
+            files
+                .iter()
+                .any(|p| p.starts_with("maison/db/") && p.ends_with(".rnvr")),
+            "{files:?}"
+        );
+        // The events of today and yesterday, as JSON lines.
+        let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+        let events = s.dest.join(format!("maison/events/jardin/{today}.jsonl"));
+        let text = std::fs::read_to_string(&events).expect("events");
+        assert!(text.contains(&today), "{text}");
+        assert_eq!(
+            files.iter().filter(|p| p.contains("/events/")).count(),
+            2,
+            "{files:?}"
+        );
+        // The names of the cameras in the manifest.
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(s.dest.join("maison/rustnvr-backup.json")).expect("manifest"),
+        )
+        .expect("json");
+        assert_eq!(manifest["cameras"][0]["id"], "jardin");
+        assert_eq!(manifest["cameras"][0]["name"], "Jardin");
     }
 
     #[tokio::test]

@@ -40,6 +40,17 @@ pub trait Sources: Send + Sync {
     }
     /// Whether an event of `camera` overlaps `[start_ms, end_ms)`.
     fn events_overlap(&self, camera: &str, start_ms: i64, end_ms: i64) -> BoxFuture<'_, bool>;
+    /// The name of each camera being backed up: written in the manifest of
+    /// the destination (the receiver shows it in its badge).
+    fn camera_names(&self) -> BoxFuture<'_, Vec<(String, String)>> {
+        Box::pin(async { Vec::new() })
+    }
+    /// The events of `camera` on `day` (`YYYY-MM-DD`), as a JSONL file
+    /// (one `DetectionEvent` per line), or `None` when nothing is known of
+    /// that day. Sent so the receiver can show them in consultation.
+    fn events_of_day(&self, _camera: &str, _day: &str) -> BoxFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async { None })
+    }
     /// A folder for temporary files (database copies).
     fn scratch_dir(&self) -> PathBuf;
 }

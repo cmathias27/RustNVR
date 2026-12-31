@@ -1210,8 +1210,34 @@ impl AutoBackupConfig {
 /// jobs set in the web interface (Paramètres → Sauvegarde), the passphrase
 /// and the master key of the backups. Owner only.
 pub const MANAGED_BACKUP_JOBS_FILE: &str = "backups.ui.toml";
+/// Name of the file, next to the configuration file, holding the settings of
+/// the receiver of backups (Réception des sauvegardes): whether it is
+/// enabled, its folder and its origins. Owner only.
+pub const MANAGED_VAULT_FILE: &str = "vault.ui.toml";
 /// Longest name of a backup job.
 pub const BACKUP_JOB_NAME_MAX: usize = 60;
+/// Longest identifier of an origin (`[a-z0-9-]`, no `_`).
+pub const ORIGIN_ID_MAX: usize = 60;
+/// Longest name of an origin, shown in the interface.
+pub const ORIGIN_NAME_MAX: usize = 60;
+/// Largest quota of an origin, in gigabytes.
+pub const ORIGIN_QUOTA_MAX: u64 = 1_000_000;
+/// Longest origin retention in days.
+pub const ORIGIN_KEEP_MAX: u32 = 3650;
+/// Whether `id` may name an origin of the receiver: `[a-z0-9-]` (no `_`:
+/// `<origin>__<camera>` names a received camera), starting with a letter or
+/// a digit, and not `origins` (a route of the receiver).
+pub fn valid_origin_id(id: &str) -> bool {
+    id.len() <= ORIGIN_ID_MAX
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && id != "origins"
+}
 
 /// The backup jobs and what they share.
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
@@ -1246,6 +1272,153 @@ impl Default for BackupJobsConfig {
             master_key: None,
             jobs: Vec::new(),
         }
+    }
+}
+
+/// The settings of the receiver of backups: whether it is enabled, its
+/// folder and its origins.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultConfig {
+    /// Receiving backups from other RustNVR.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where received files are written (default `<data_dir>/received`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// The origins allowed to send, each with its quota and retention.
+    #[serde(default)]
+    pub origins: Vec<VaultOrigin>,
+}
+
+/// One origin allowed to send backups to this receiver.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultOrigin {
+    /// Identifier (`[a-z0-9-]`, no `_`): used in the paths of the received
+    /// files and in its pairing code.
+    pub id: String,
+    /// Name shown in the interface.
+    pub name: String,
+    /// The secret once given to the sender (`rnvr1.<id>.<base64url 32 o>`);
+    /// only its SHA-256 is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hash: Option<String>,
+    /// Quota in gigabytes; `None`: no quota beyond the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_gb: Option<u64>,
+    /// The receiver refuses deletions of files younger than this many days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_keep_days: Option<u32>,
+    /// Files older than this many days are deleted by the receiver itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_keep_days: Option<u32>,
+    /// The received videos are shown in consultation (read-only cameras).
+    #[serde(default)]
+    pub show: bool,
+}
+
+impl VaultConfig {
+    /// What is wrong with these settings (French, for the interface).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for o in &self.origins {
+            let what = format!("origine « {} »", o.name);
+            if !valid_origin_id(o.id.as_str()) {
+                out.push(format!(
+                    "{what} : identifiant en lettres minuscules, chiffres et - seulement"
+                ));
+            }
+            if !seen.insert(o.id.as_str()) {
+                out.push(format!("{what} : identifiant « {} » en double", o.id));
+            }
+            let name = o.name.trim().chars().count();
+            if name == 0 || name > ORIGIN_NAME_MAX {
+                out.push(format!("{what} : nom de 1 à {ORIGIN_NAME_MAX} caractères"));
+            }
+            if let Some(gb) = o.quota_gb
+                && !(1..=ORIGIN_QUOTA_MAX).contains(&gb)
+            {
+                out.push(format!("{what} : quota de 1 à {ORIGIN_QUOTA_MAX} Go"));
+            }
+            for (days, label) in [
+                (o.min_keep_days, "garde minimale"),
+                (o.max_keep_days, "garde maximale"),
+            ] {
+                if let Some(d) = days
+                    && !(1..=ORIGIN_KEEP_MAX).contains(&d)
+                {
+                    out.push(format!("{what} : {label} de 1 à {ORIGIN_KEEP_MAX} jours"));
+                }
+            }
+            if let (Some(min), Some(max)) = (o.min_keep_days, o.max_keep_days)
+                && min > max
+            {
+                out.push(format!(
+                    "{what} : la garde minimale dépasse la garde maximale"
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Whether `ip` is a private address: RFC 1918, 127/8, 100.64/10, ::1,
+/// fc00::/7.
+pub fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(v4.into()))
+        }
+    }
+}
+
+/// The origin named by a pairing code `rnvr1.<origin>.<secret>`.
+pub fn rustnvr_code_origin(code: &str) -> Option<&str> {
+    let rest = code.trim().strip_prefix("rnvr1.")?;
+    let (origin, secret) = rest.split_once('.')?;
+    (valid_origin_id(origin) && secret.len() >= 40).then_some(origin)
+}
+
+/// Why `url` cannot be the address of a receiving RustNVR (French), or
+/// `None`: `https://`, or `http://` to a private address (an IP literal or
+/// `localhost`), without user, password, query or fragment.
+pub fn rustnvr_url_problem(url: &str) -> Option<String> {
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return Some("adresse illisible (https://nom-ou-ip:port)".to_owned());
+    };
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Some("adresse sans identifiant, mot de passe ni paramètres".to_owned());
+    }
+    let private = match u.host() {
+        Some(url::Host::Ipv4(ip)) => private_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => private_ip(ip.into()),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => return Some("adresse sans nom de machine".to_owned()),
+    };
+    match u.scheme() {
+        "https" => None,
+        "http" if private => None,
+        "http" => Some(
+            "http:// seulement vers une adresse privée (réseau local) : utilisez https://"
+                .to_owned(),
+        ),
+        _ => Some("l'adresse commence par https://".to_owned()),
     }
 }
 
@@ -1362,6 +1535,18 @@ pub enum BackupTargetConfig {
     },
     /// An S3-compatible bucket.
     S3(BackupS3),
+    /// Another RustNVR, by HTTPS, with an origin token.
+    Rustnvr {
+        /// Address of the receiver (`https://…`).
+        url: String,
+        /// Pairing token of an origin, sealed in the file.
+        #[serde(
+            default,
+            serialize_with = "expose_secret",
+            skip_serializing_if = "Option::is_none"
+        )]
+        token: Option<Secret>,
+    },
 }
 
 /// An S3-compatible bucket of a backup job.
@@ -1583,6 +1768,24 @@ impl BackupJobsConfig {
                         out.push(format!(
                             "{what} : l'adresse du service commence par https://"
                         ));
+                    }
+                }
+                BackupTargetConfig::Rustnvr { url, token } => {
+                    if !j.encrypt {
+                        out.push(format!(
+                            "{what} : vers un autre RustNVR, la configuration et la base sont toujours chiffrées"
+                        ));
+                    }
+                    if let Some(p) = rustnvr_url_problem(url) {
+                        out.push(format!("{what} : {p}"));
+                    }
+                    if token.as_ref().is_none_or(|t| t.expose().trim().is_empty()) {
+                        out.push(format!("{what} : code de l'origine obligatoire"));
+                    } else if token
+                        .as_ref()
+                        .is_some_and(|t| rustnvr_code_origin(t.expose()).is_none())
+                    {
+                        out.push(format!("{what} : code de l'origine mal recopié (rnvr1.…)"));
                     }
                 }
             }

@@ -28,6 +28,12 @@ pub fn image_path(kind: &str, rel: &str, enc: &Encoding) -> String {
     format!("images/{kind}/{rel}{}", enc.suffix())
 }
 
+/// `events/<camera>/<day>.jsonl<suffix>`: the events of a day, one JSON
+/// object per line.
+pub fn events_path(camera: &str, day: &str, enc: &Encoding) -> String {
+    format!("events/{camera}/{day}.jsonl{}", enc.suffix())
+}
+
 /// `config/rustnvr-config-<stamp>.rnvrbak` (already sealed by the
 /// passphrase: never compressed nor encrypted again).
 pub fn config_path(stamp: &str) -> String {

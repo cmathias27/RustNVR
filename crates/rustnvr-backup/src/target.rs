@@ -5,6 +5,7 @@
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 use std::io;
 use tokio::sync::mpsc;
 
@@ -17,7 +18,7 @@ pub const BODY_QUEUE: usize = 4;
 pub const PIECE: usize = 256 * 1024;
 
 /// A file on a target.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteEntry {
     /// Relative path.
     pub path: String,
@@ -98,6 +99,11 @@ pub trait Target: Send + Sync {
     /// Away from the server (another building, a provider): the « 1 » of
     /// the 3-2-1 rule.
     fn offsite(&self) -> bool;
+    /// The files are not encrypted nor compressed for this target: the
+    /// receiver reads them as they are (HTTPS protects them in transit).
+    fn media_in_clear(&self) -> bool {
+        false
+    }
 }
 
 /// Refuses a path that is not relative and plain.
