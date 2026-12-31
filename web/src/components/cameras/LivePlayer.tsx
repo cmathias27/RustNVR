@@ -61,6 +61,7 @@ export function LivePlayer({
   canConvert,
   large = false,
   audio = false,
+  sound,
 }: {
   cameraId: string
   stream?: LiveStream
@@ -68,6 +69,8 @@ export function LivePlayer({
   large?: boolean
   /** Ask for the camera's sound, heard at once unless the viewer turned it off last time. */
   audio?: boolean
+  /** Sound chosen by the page (the grid of the control center): asked for and heard when true, no sound button of its own. */
+  sound?: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [status, setStatus] = useState<Status>({ kind: 'connecting' })
@@ -75,7 +78,7 @@ export function LivePlayer({
   // Talking through this camera: its sound is cut (else the voice comes back).
   const talking = useTalking(cameraId)
   // Heard at once unless turned off last time (kept in this browser).
-  const { heard, toggle, refused } = useLiveSound(videoRef, talking)
+  const { heard, toggle, refused } = useLiveSound(videoRef, talking, sound)
 
   useEffect(() => {
     const video = videoRef.current
@@ -288,7 +291,7 @@ export function LivePlayer({
   return (
     <div className="relative h-full w-full bg-black">
       <video ref={videoRef} muted autoPlay playsInline className="h-full w-full object-contain" />
-      {status.kind === 'playing' && hasAudio && (
+      {status.kind === 'playing' && hasAudio && sound === undefined && (
         <button
           type="button"
           // The player often sits in a clickable tile (wall, overview): the
