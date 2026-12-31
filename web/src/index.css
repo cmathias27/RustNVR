@@ -58,6 +58,21 @@
 }
 
 @layer base {
+  /* Narrow screens and desktop windows: nothing forces the page wider than itself. */
+  :where(.grid) > * {
+    min-width: 0;
+  }
+  input,
+  select,
+  textarea {
+    max-width: 100%;
+  }
+  fieldset {
+    min-width: 0;
+  }
+  body {
+    overflow-wrap: break-word;
+  }
   html,
   body,
   #root {

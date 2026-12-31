@@ -5,6 +5,19 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.310 (fork, 2026-12-31)
+
+### Nouveautés
+- **Page « Sauvegarde »** : les sauvegardes quittent les Paramètres pour leur propre entrée du menu (administrateurs), avec leur icône et leur fenêtre en mode Bureau. En haut, l'état d'un coup d'œil : tout va bien ou combien de sauvegardes sont en alerte, la dernière sauvegarde réussie, la règle 3-2-1 en une ligne, et le bouton « Nouvelle sauvegarde ». Sans sauvegarde, deux phrases expliquent à quoi elle sert.
+- **Une carte par sauvegarde** : son état (à jour, en cours avec la progression, à vérifier, en alerte, arrêtée), « Dernière : il y a 12 min », « Prochaine : 03:00 », une phrase « Vidéos, événements et configuration → destination », l'erreur en clair, et les boutons Sauvegarder maintenant, Restaurer, Modifier ; Vérifier, Tester et Supprimer sous « Plus ».
+- **Assistant en cinq étapes** pour créer ou modifier une sauvegarde : Quoi, Où (une phrase d'aide par type de destination, test de la destination), Quand, Conservation, Résumé (phrase récapitulative, compression, chiffrement, réglages avancés repliés). Une sauvegarde déjà enregistrée peut sauter directement à une étape.
+- Onglets **Tâches**, **Restaurer** (depuis une sauvegarde, ou « Fichier de configuration » : l'ancienne sauvegarde manuelle à télécharger, analyser et restaurer), **Destinations** (services en ligne rclone, lien vers Stockage), **Recevoir** (d'un autre RustNVR) et **Secours** (phrase secrète, feuille de secours).
+
+### Changements
+- Les points de stockage, la rétention et le seuil d'alerte quittent les Paramètres pour la page « Stockage » : l'état d'un coup d'œil en haut, puis les points de stockage et leurs réglages, puis l'historique. `/settings?section=storage` et la recherche des Paramètres y mènent.
+- Pages lisibles sur petit écran et dans les petites fenêtres du mode Bureau (onglet Caméras en fiches).
+- L'ancien bloc « Sauvegarde automatique » de la configuration n'apparaît plus : elle est déjà une sauvegarde comme les autres. `/settings?section=backup`, le bandeau d'alerte et la recherche des Paramètres mènent à la nouvelle page. Aucun changement du moteur ni de l'API.
+
 ## 2026.12.309 (fork, 2026-12-31)
 
 ### Nouveautés

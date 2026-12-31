@@ -31,7 +31,7 @@ export function Button({ variant = 'secondary', size = 'md', icon, disabledReaso
       disabled={disabled}
       title={disabledReason ?? title}
       aria-description={disabledReason ?? undefined}
-      className={`inline-flex shrink-0 items-center justify-center rounded-md border font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${styles[variant]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center justify-center rounded-md border font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${styles[variant]} ${className}`}
     >
       {icon}
       {label}

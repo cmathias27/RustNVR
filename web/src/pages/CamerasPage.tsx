@@ -94,7 +94,7 @@ function Actions({ camera, onDialog }: { camera: Camera; onDialog: (d: Dialog) =
   }
   const fromFile = t('cameras.cameraDeclaredInConfigToml')
   return (
-    <div className="flex justify-end gap-1">
+    <div className="flex flex-wrap justify-end gap-1">
       <IconButton
         label={t('cameras.testTheConnection')}
         icon={<PlugZap className="size-4" />}
@@ -253,6 +253,36 @@ function Origin({ camera }: { camera: Camera }) {
   return camera.managed ? <Badge tone="info">{t('cameras.interface')}</Badge> : <Badge>config.toml</Badge>
 }
 
+/** Codec, size, rate and sub stream of a camera. */
+function StreamDetails({ camera: c }: { camera: Camera }) {
+  return (
+    <>
+      <div>
+        {c.codec?.toUpperCase() ?? '—'} · {formatResolution(c.width, c.height)}
+      </div>
+      <div className="text-muted">
+        {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })} · {formatBitrate(c.bitrate_kbps)}
+      </div>
+      <div className="text-muted">{t('cameras.subStream')}{c.has_sub_stream ? (c.sub_status === 'online' ? t('cameras.onlineLiveView') : t('cameras.liveViewSubStatus', { sub_status: c.sub_status ?? '—' })) : t('cameras.none')}</div>
+    </>
+  )
+}
+
+/** Sound, mode, destinations and counters of the recording. */
+function RecordingDetails({ camera: c }: { camera: Camera }) {
+  return (
+    <>
+      <div>{audioText(c)}</div>
+      <div>{c.recording_enabled ? `${c.record_mode === 'motion' ? t('cameras.onMotion') : t('cameras.continuous')} · ${destinationsLabel(c.record_destinations)}` : t('cameras.turnOnToRecord')}</div>
+      {c.recorder && (
+        <div>
+          {formatNumber(c.recorder.segments)}{t('cameras.segments')}{formatNumber(c.recorder.write_errors)}{t('cameras.errors')}
+        </div>
+      )}
+    </>
+  )
+}
+
 export function CamerasPage() {
   const cameras = useLive((s) => s.cameras)
   const readOnly = useReadOnly()
@@ -306,8 +336,8 @@ export function CamerasPage() {
         </Card>
       ) : (
         <>
-          {/* Table on large screens */}
-          <Card className="hidden overflow-x-auto lg:block">
+          {/* Table only where its seven columns stay readable (window width) */}
+          <Card className="hidden overflow-x-auto xl:block">
             <table className="w-full text-sm">
               <thead className="border-b border-line text-left text-xs text-muted">
                 <tr>
@@ -338,13 +368,7 @@ export function CamerasPage() {
                       {c.last_error && <div className="mt-0.5 max-w-xs truncate text-xs text-err" title={c.last_error}>{c.last_error}</div>}
                     </td>
                     <td className="tabular px-4 py-3 text-xs">
-                      <div>
-                        {c.codec?.toUpperCase() ?? '—'} · {formatResolution(c.width, c.height)}
-                      </div>
-                      <div className="text-muted">
-                        {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })} · {formatBitrate(c.bitrate_kbps)}
-                      </div>
-                      <div className="text-muted">{t('cameras.subStream')}{c.has_sub_stream ? (c.sub_status === 'online' ? t('cameras.onlineLiveView') : t('cameras.liveViewSubStatus', { sub_status: c.sub_status ?? '—' })) : t('cameras.none')}</div>
+                      <StreamDetails camera={c} />
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <div className="mb-1 flex items-center gap-2">
@@ -352,13 +376,9 @@ export function CamerasPage() {
                         <RecordingBadge camera={c} />
                         <AudioToggle camera={c} />
                       </div>
-                      <div className="text-muted">{audioText(c)}</div>
-                      <div className="text-muted">{c.recording_enabled ? `${c.record_mode === 'motion' ? t('cameras.onMotion') : t('cameras.continuous')} · ${destinationsLabel(c.record_destinations)}` : t('cameras.turnOnToRecord')}</div>
-                      {c.recorder && (
-                        <div className="text-muted">
-                          {formatNumber(c.recorder.segments)}{t('cameras.segments')}{formatNumber(c.recorder.write_errors)}{t('cameras.errors')}
-                        </div>
-                      )}
+                      <div className="text-muted">
+                        <RecordingDetails camera={c} />
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-mono text-xs text-muted">{c.endpoint}</td>
                     <td className="px-4 py-3">
@@ -370,36 +390,45 @@ export function CamerasPage() {
             </table>
           </Card>
 
-          {/* Cards on small screens */}
-          <div className="grid gap-3 lg:hidden">
+          {/* Cards below that, in as many columns as fit */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:hidden">
             {cameras.map((c) => (
               // The whole card opens the camera, except its links, switches and buttons.
               <div
                 key={c.id}
-                className="cursor-pointer"
+                className="grid min-w-0 cursor-pointer"
                 onClick={(e) => {
                   if (!(e.target as HTMLElement).closest('a, button, input, label, select, [role="switch"], [role="button"], [role="dialog"]')) navigate(cameraHref(c))
                 }}
               >
-                <Card className="space-y-2 p-4 hover:bg-line/20">
+                <Card className="flex flex-col gap-2 p-3 hover:bg-line/20">
                   <Preview camera={c} />
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <CameraLink camera={c} />
-                      <div className="text-xs text-muted">{c.endpoint}</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                        {c.id} <Origin camera={c} />
+                      </div>
+                      <div className="font-mono text-xs break-all text-muted">{c.endpoint}</div>
                     </div>
                     <CameraStatusBadge status={c.status} demo={demo} />
                   </div>
                   <p className="text-xs text-muted">{rtspState(c)}</p>
-                  <div className="flex items-center gap-2 text-xs">
+                  {c.last_error && <p className="text-xs text-err">{c.last_error}</p>}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <RecordingToggle camera={c} />
                     <RecordingBadge camera={c} />
                     <AudioToggle camera={c} />
                   </div>
-                  <p className="tabular text-xs">
-                    {c.codec?.toUpperCase() ?? '—'} · {formatResolution(c.width, c.height)} · {c.fps === null ? '—' : t('cameras.fpsFps', { fps: formatNumber(c.fps, 1) })}
-                  </p>
-                  <Actions camera={c} onDialog={setDialog} />
+                  <div className="text-xs text-muted">
+                    <RecordingDetails camera={c} />
+                  </div>
+                  <div className="tabular text-xs">
+                    <StreamDetails camera={c} />
+                  </div>
+                  <div className="mt-auto">
+                    <Actions camera={c} onDialog={setDialog} />
+                  </div>
                 </Card>
               </div>
             ))}

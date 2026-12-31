@@ -6,15 +6,15 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 
 export function CardHeader({ title, icon, actions, subtitle }: { title: string; icon?: ReactNode; actions?: ReactNode; subtitle?: ReactNode }) {
   return (
-    <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-      <div className="flex min-w-0 items-center gap-2">
+    <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-line px-4 py-3">
+      <div className="flex min-w-0 flex-1 basis-40 items-center gap-2">
         {icon && <span className="text-muted">{icon}</span>}
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold">{title}</h2>
           {subtitle && <p className="truncate text-xs text-muted">{subtitle}</p>}
         </div>
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+      {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">{actions}</div>}
     </header>
   )
 }
@@ -22,7 +22,7 @@ export function CardHeader({ title, icon, actions, subtitle }: { title: string; 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div className="min-w-0">
         <h1 className="text-xl font-semibold">{title}</h1>
         {description && <p className="mt-1 text-sm text-muted">{description}</p>}
       </div>

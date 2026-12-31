@@ -54,7 +54,7 @@ export function AboutPage() {
           ) : (
             <ul className="divide-y divide-line">
               {FEATURES.map(([key, label]) => (
-                <li key={key} className="flex items-center justify-between px-4 py-2 text-sm">
+                <li key={key} className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
                   <span>{label}</span>
                   {capabilities[key] ? (
                     <span className="flex items-center gap-1 text-ok">

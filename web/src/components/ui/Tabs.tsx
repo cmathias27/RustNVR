@@ -34,7 +34,7 @@ export function Tabs<K extends string>({ tabs, active, onChange }: { tabs: TabDe
 /** Segmented control (e.g. timeline window 1h/6h/12h/24h). */
 export function Segmented<K extends string | number>({ options, value, onChange, label }: { options: { value: K; label: string }[]; value: K; onChange: (v: K) => void; label: string }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line bg-bg-2 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full flex-wrap rounded-md border border-line bg-bg-2 p-0.5">
       {options.map((o) => (
         <button
           key={String(o.value)}

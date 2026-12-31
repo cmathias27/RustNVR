@@ -269,7 +269,7 @@ export function VaultSettings() {
   const dirReason = dir.trim() && !dir.trim().startsWith('/') ? t('vault.dirAbsolute') : busy ? t('backupSettings.pleaseWait') : null
 
   return (
-    <div className="space-y-4 border-t border-line pt-5">
+    <div className="space-y-4">
       <div className="space-y-1">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           <Inbox className="size-4" aria-hidden />
@@ -282,7 +282,7 @@ export function VaultSettings() {
         {t('vault.enabled')}
       </label>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-64 flex-1 text-sm">
+        <label className="min-w-[min(16rem,100%)] flex-1 text-sm">
           {t('vault.dir')}
           <input className={inputCls} value={dir} placeholder={view.default_dir} onChange={(e) => setDir(e.target.value)} />
         </label>

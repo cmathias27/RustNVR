@@ -4,14 +4,12 @@ import { AuditLog } from '../components/settings/AuditLog'
 import { useIsViewer, useReadOnly } from '../auth/AuthGate'
 import { describeError } from '../api/client'
 import { setServerLanguage } from '../api/endpoints'
-import { BackupSettings } from '../components/settings/BackupSettings'
 import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
 import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
-import { StorageSettings } from '../components/settings/StorageSettings'
 import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
@@ -31,14 +29,12 @@ import { Segmented } from '../components/ui/Tabs'
 import { lang, languageChoices, serverLanguage, setLang, t, type LanguageChoice } from '../lib/i18n'
 
 type Category =
-  | 'backup'
   | 'webhooks'
   | 'general'
   | 'recording'
   | 'motion'
   | 'journeys'
   | 'sounds'
-  | 'storage'
   | 'mqtt'
   | 'live'
   | 'restream'
@@ -60,14 +56,6 @@ const GROUPS: Group[] = [
       { key: 'motion', label: t('common.motionDetection'), words: t('settings.wordsMotion') },
       { key: 'journeys', label: t('settings.journeys'), words: t('settings.wordsJourneys') },
       { key: 'sounds', label: t('settings.sounds'), words: t('settings.wordsSounds') },
-    ],
-  },
-  {
-    id: 'storage',
-    title: t('settings.groupStorage'),
-    items: [
-      { key: 'storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
-      { key: 'backup', label: t('settings.backup'), words: t('settings.wordsBackup') },
     ],
   },
   {
@@ -102,7 +90,11 @@ const GROUPS: Group[] = [
 ]
 
 /** Categories that became their own menu: a search still finds them. */
-const LINKS = [{ to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') }]
+const LINKS = [
+  { to: '/storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
+  { to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
+  { to: '/backup', label: t('settings.backup'), words: t('settings.wordsBackup') },
+]
 
 /** Categories that were split or moved: an old link (`?section=`) still lands somewhere. */
 const MOVED: Record<string, Category> = { network: 'live', cameras: 'recording' }
@@ -391,17 +383,6 @@ function Section({ category }: { category: Category }) {
           <JourneySettingsForm />
         </SettingsSection>
       )
-    case 'storage':
-      return (
-        <SettingsSection
-          title={t('common.storage')}
-          description={t('settings.storageDestinationsLocalDiskMounted')}
-          available={cap('retention')}
-        >
-          <StorageSettings />
-          <GeneralSettingsForm section="storage" />
-        </SettingsSection>
-      )
     case 'mqtt':
       return (
         <SettingsSection
@@ -439,12 +420,6 @@ function Section({ category }: { category: Category }) {
       return (
         <SettingsSection title={t('settings.webhooks')} description={t('settings.addressesCalledOnEachEvent')} available={cap('settings_write')}>
           <WebhooksSettings />
-        </SettingsSection>
-      )
-    case 'backup':
-      return (
-        <SettingsSection title={t('settings.configurationBackup')} description={t('settings.beforeReinstallingOrMovingTo')} available={cap('backup')}>
-          <BackupSettings />
         </SettingsSection>
       )
     case 'audit':
