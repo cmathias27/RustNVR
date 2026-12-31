@@ -266,7 +266,7 @@ fn role_name(role: &str) -> &'static str {
 }
 
 /// Compares without short-circuiting on the first differing byte.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -909,8 +909,10 @@ pub(crate) async fn require_auth(
         )
         .into_response();
     }
-    // The container health check, with or without accounts.
-    if path == HEALTH_PATH {
+    // The container health check, with or without accounts; and the routes
+    // of the senders of backups, which check the token of their origin
+    // themselves (it opens nothing else).
+    if path == HEALTH_PATH || crate::vault::sender_route(&path) {
         return next.run(req).await;
     }
     // Without accounts there is no login page: everything stays behind Basic.

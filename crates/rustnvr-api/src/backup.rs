@@ -3,16 +3,17 @@
 //! carries it, base64 inside JSON for the uploads.
 
 use crate::control::{
-    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupPreview, BackupRestored,
+    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupPreview, BackupRecovery, BackupRestored,
+    BackupsView,
 };
 use crate::routes::{ApiError, control};
 use crate::state::ApiState;
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Largest backup accepted (they weigh a few kilobytes).
@@ -158,4 +159,124 @@ pub(crate) async fn run_auto(
 ) -> Result<Json<AutoBackupRun>, ApiError> {
     admin_only(&principal)?;
     Ok(Json(control(&state)?.run_auto_backup().await?))
+}
+
+/// `GET /backups`: the backup jobs.
+pub(crate) async fn jobs(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.backups().await?))
+}
+
+/// `PUT /backups/settings` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackupSettingsRequest {
+    origin: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+/// `PUT /backups/settings`: name of the installation, passphrase.
+pub(crate) async fn set_settings(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Json(input): Json<BackupSettingsRequest>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(
+        control(&state)?
+            .set_backup_settings(input.origin, input.passphrase)
+            .await?,
+    ))
+}
+
+/// `POST /backups/jobs`: a new job.
+pub(crate) async fn create_job(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Json(job): Json<rustnvr_core::config::BackupJob>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.save_backup_job(None, job).await?))
+}
+
+/// `PUT /backups/jobs/{id}`: a job changed (an S3 secret left out is kept).
+pub(crate) async fn update_job(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(id): Path<String>,
+    Json(job): Json<rustnvr_core::config::BackupJob>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.save_backup_job(Some(id), job).await?))
+}
+
+/// `DELETE /backups/jobs/{id}`.
+pub(crate) async fn delete_job(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.delete_backup_job(id).await?))
+}
+
+/// `POST /backups/jobs/{id}/run`.
+pub(crate) async fn run_job(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.run_backup_job(id).await?))
+}
+
+/// `POST /backups/jobs/{id}/confirm-deletes`.
+pub(crate) async fn confirm_deletes(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<BackupsView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.confirm_backup_deletes(id).await?))
+}
+
+/// `POST /backups/jobs/{id}/test` answer.
+#[derive(Serialize)]
+pub(crate) struct TestAnswer {
+    ok: bool,
+    target: String,
+}
+
+/// `POST /backups/jobs/{id}/test`: writes, lists and deletes a small file.
+pub(crate) async fn test_job(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(id): Path<String>,
+) -> Result<Json<TestAnswer>, ApiError> {
+    admin_only(&principal)?;
+    let target = control(&state)?.test_backup_job(id).await?;
+    Ok(Json(TestAnswer { ok: true, target }))
+}
+
+/// `POST /backups/recovery` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecoveryRequest {
+    passphrase: String,
+}
+
+/// `POST /backups/recovery`: the recovery sheet.
+pub(crate) async fn recovery(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Json(input): Json<RecoveryRequest>,
+) -> Result<Json<BackupRecovery>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(
+        control(&state)?.backup_recovery(input.passphrase).await?,
+    ))
 }

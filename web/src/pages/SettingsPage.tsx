@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ConfigKey, SettingRow, SettingsSection } from '../components/settings/SettingsSection'
-import { AiSettings } from '../components/settings/AiSettings'
 import { AuditLog } from '../components/settings/AuditLog'
 import { useIsViewer, useReadOnly } from '../auth/AuthGate'
 import { describeError } from '../api/client'
@@ -10,7 +9,6 @@ import { GeneralSettingsForm } from '../components/settings/GeneralSettingsForm'
 import { JourneySettingsForm } from '../components/settings/JourneySettings'
 import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
-import { McpSettings } from '../components/settings/McpSettings'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
 import { StorageSettings } from '../components/settings/StorageSettings'
@@ -21,15 +19,15 @@ import { SoundsSettings } from '../components/settings/SoundsSettings'
 import { PageHeader } from '../components/ui/Card'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
 import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
-import type { Capabilities, SystemInfo } from '../types/api'
-import { navigate, useLocation } from '../lib/router'
+import type { SystemInfo } from '../types/api'
+import { useLocation } from '../lib/router'
 import { leave } from '../lib/unsaved'
 import { useTheme } from '../lib/theme'
 import { ACCENT_PRESETS, accentColors, useAccent } from '../lib/accent'
 import { HOME_PAGES, useHomePage } from '../lib/home'
 import { useDesktopChoice } from '../lib/desktop'
 import { GroupedNav, type NavGroup } from '../components/ui/GroupedNav'
-import { Segmented, Tabs } from '../components/ui/Tabs'
+import { Segmented } from '../components/ui/Tabs'
 import { lang, languageChoices, serverLanguage, setLang, t, type LanguageChoice } from '../lib/i18n'
 
 type Category =
@@ -40,7 +38,6 @@ type Category =
   | 'motion'
   | 'journeys'
   | 'sounds'
-  | 'ai'
   | 'storage'
   | 'mqtt'
   | 'live'
@@ -61,7 +58,6 @@ const GROUPS: Group[] = [
     items: [
       { key: 'recording', label: t('settings.recording'), words: t('settings.wordsRecording') },
       { key: 'motion', label: t('common.motionDetection'), words: t('settings.wordsMotion') },
-      { key: 'ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
       { key: 'journeys', label: t('settings.journeys'), words: t('settings.wordsJourneys') },
       { key: 'sounds', label: t('settings.sounds'), words: t('settings.wordsSounds') },
     ],
@@ -104,6 +100,9 @@ const GROUPS: Group[] = [
     ],
   },
 ]
+
+/** Categories that became their own menu: a search still finds them. */
+const LINKS = [{ to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') }]
 
 /** Categories that were split or moved: an old link (`?section=`) still lands somewhere. */
 const MOVED: Record<string, Category> = { network: 'live', cameras: 'recording' }
@@ -392,8 +391,6 @@ function Section({ category }: { category: Category }) {
           <JourneySettingsForm />
         </SettingsSection>
       )
-    case 'ai':
-      return <AiSection cap={cap} />
     case 'storage':
       return (
         <SettingsSection
@@ -522,49 +519,10 @@ function scopeHelp(scope: SystemInfo['service_scope']): string {
   }
 }
 
-type AiTab = 'recognition' | 'mcp'
-
-/** Paramètres → Intelligence artificielle: object recognition, and the MCP server (`?tab=mcp`). */
-function AiSection({ cap }: { cap: (key: keyof Capabilities) => boolean | null }) {
-  const query = useLocation().query
-  const tab: AiTab = query.get('tab') === 'mcp' ? 'mcp' : 'recognition'
-  const choose = (next: AiTab) => {
-    const q = new URLSearchParams(query)
-    q.set('section', 'ai')
-    if (next === 'mcp') q.set('tab', 'mcp')
-    else q.delete('tab')
-    navigate(`/settings?${q.toString()}`, { replace: true })
-  }
-  return (
-    <div className="space-y-3">
-      <Tabs
-        tabs={[
-          { key: 'recognition' as const, label: t('settings.aiTabRecognition') },
-          { key: 'mcp' as const, label: t('settings.aiTabMcp') },
-        ]}
-        active={tab}
-        onChange={choose}
-      />
-      {tab === 'recognition' ? (
-        <SettingsSection
-          title={t('settings.artificialIntelligence')}
-          description={t('settings.optionalRecognizesObjectsPeopleVehicles')}
-          available={cap('settings_write')}
-        >
-          <AiSettings />
-        </SettingsSection>
-      ) : (
-        <SettingsSection title={t('settings.mcpServer')} description={t('settings.mcpServerDescription')} available={cap('mcp_available') === false ? false : cap('mcp')}>
-          <McpSettings />
-        </SettingsSection>
-      )}
-    </div>
-  )
-}
-
 export function SettingsPage() {
   const requested = useLocation().query.get('section')
-  const groups = useIsViewer() ? VIEWER_GROUPS : GROUPS
+  const viewer = useIsViewer()
+  const groups = viewer ? VIEWER_GROUPS : GROUPS
   const keys = groups.flatMap((g) => g.items.map((i) => i.key))
   const known = (name: string | null): Category | undefined => {
     const key = name ? (MOVED[name] ?? name) : undefined
@@ -583,7 +541,7 @@ export function SettingsPage() {
     <>
       <PageHeader title={t('settings.settings')} />
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
+        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" links={viewer ? [] : LINKS} />
         <div className="min-w-0 space-y-2">
           {group && <p className="hidden text-xs text-muted lg:block">{group.title} › {group.items.find((i) => i.key === category)?.label}</p>}
           <Section category={category} />

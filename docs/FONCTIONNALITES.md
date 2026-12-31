@@ -39,6 +39,49 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   le dossier `.rustnvr-backups` du NAS ou du disque local, les dernières
   gardées ; jamais dans le point de montage d'un NAS absent (testé sur un
   dossier temporaire, ⚠ pas encore sur le NAS).
+- Sauvegardes des enregistrements, images, base et configuration
+  (Paramètres → Sauvegarde) vers un disque, un partage ou un stockage
+  compatible S3 : instantanées ou programmées, chiffrées (clé de secours
+  imprimable), compressées au choix, qui suivent la rétention du serveur ou
+  gardent plus longtemps, avec garde-fous contre les suppressions massives,
+  règle 3-2-1 et alertes (bandeau et notifications de l'interface,
+  webhooks « Sauvegarde en alerte », Home Assistant : « Sauvegarde en
+  alerte », « Dernière sauvegarde », bouton « Sauvegarder maintenant »). Testé sur des
+  dossiers temporaires ; ⚠ S3 pas encore essayé contre un vrai prestataire.
+- Sauvegarde vers **un autre RustNVR** (une autre maison, un ami) : le
+  récepteur crée une origine (quota, garde minimale et maximale) et donne un
+  code une seule fois ; l'émetteur l'utilise comme destination « Un autre
+  RustNVR » (HTTPS, ou http vers le réseau local). Vidéos, images et
+  événements arrivent tels quels, configuration et base restent chiffrées.
+  Les caméras reçues se consultent en lecture seule (badge « copie de … »,
+  chronologie, lecture, export, événements), sans direct ni notification ni
+  MQTT. Testé avec deux serveurs dans le même essai ; ⚠ pas encore entre
+  deux machines.
+- **Restauration** depuis l'interface, sans SSH, y compris sur une
+  installation neuve (une fois l'administrateur créé) : « Restaurer » sur une
+  tâche, ou « Ouvrir une sauvegarde… » (destination, phrase secrète ou clé
+  de secours seule). On voit les versions de configuration et de base, les
+  caméras et leurs jours de vidéos, les images ; on restaure la
+  configuration (aperçu fichier par fichier), la base (au prochain
+  démarrage, l'ancienne gardée de côté, les comptes de la sauvegarde
+  remplacent les actuels), des vidéos par caméra et jours (vers une autre
+  caméra au besoin, protégées de la rétention par défaut) et les images, en
+  tâche de fond reprenable avec progression. **Vérification** régulière de
+  chaque tâche (chaque semaine par défaut, ou « Vérifier maintenant ») :
+  quelques fichiers relus et déchiffrés en entier, la dernière
+  configuration ouverte ; un échec met la tâche en alerte. Testé sur des
+  dossiers temporaires ; ⚠ pas encore depuis S3 ni un autre RustNVR réel.
+- Sauvegarde vers **un service en ligne par rclone** (Google Drive,
+  OneDrive, Dropbox, pCloud, WebDAV, SFTP… tous les services de rclone),
+  rclone étant installé sur le serveur (il l'est dans l'image Docker) : les
+  services se configurent dans Paramètres → Sauvegarde → « Services en
+  ligne (rclone) », par les questions de rclone lui-même présentées en
+  formulaire, **sans SSH**, connexion OAuth comprise (ouvrir la page du
+  service, accepter, coller l'adresse de la page d'arrivée). Toujours
+  chiffrée ; « Tester » montre l'espace libre. Testé avec un vrai rclone
+  1.60 sur des services `local`, `alias` et `sftp` (questions seulement) ;
+  OAuth testé avec un faux `rclone authorize` ; ⚠ pas encore avec un vrai
+  compte Google Drive.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul
@@ -131,7 +174,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   d'ensemble) : le même sur tous les appareils, pour tous les comptes et sur
   toutes les pages — testé par l'API ; ⚠ glisser-déposer pas encore essayé
   dans un navigateur.
-- Interface Web (React) servie par RustNVR : vue d'ensemble, caméras et état
+- Interface Web (React) servie par RustNVR : centre de contrôle, caméras et état
   RTSP, lecture des enregistrements avec timeline, stockage, paramètres ;
   direct vidéo sans réencodage (≈ 0,5 s de latence mesurée en local ; sur
   iPhone, iOS 17.1 et plus, non testé) ; option
@@ -203,7 +246,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   qui le décrit (événement, MQTT, webhooks, Discord) et, au choix, un
   second avis qui écarte une personne qu'il ne voit pas. Limite d'images
   par heure, clé jamais renvoyée ; aussi à la demande (API, outil MCP)
-  ([AI.md](AI.md)). Réglage dans Paramètres → IA et par caméra (Objets),
+  ([AI.md](AI.md)). Réglage dans le menu IA et par caméra (Objets),
   phrase sous l'événement, bouton « Décrire » ; tests automatiques avec de
   faux serveurs écrits ; ⚠ pas encore essayé sur un vrai service.
 - Lecture des plaques d'immatriculation (facultative, deux petits modèles
@@ -302,6 +345,12 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   premier démarrage, interface par ingress (essayée dans un vrai Home
   Assistant OS x86-64 avec l'image de test Gitea le 26/11 ; ⚠ pas encore
   sur un Raspberry Pi).
+- Centre de contrôle (2026.12.309) : Direct et Lecture dans un seul menu ;
+  toutes les caméras en direct (flux secondaires), son de chaque caméra à
+  allumer ou couper, zoom numérique (molette, pincement, glisser) ; un clic
+  ouvre la caméra en grand en direct avec PTZ, « Parler », messages, ses
+  événements et sa frise ; l'onglet Caméras montre un aperçu de chacune ;
+  l'IA a son propre menu (⚠ pas encore essayé dans un navigateur).
 - Mur d'écrans : toucher une caméra l'affiche seule, avec son son, et la
   toucher encore ramène au mur (⚠ pas encore essayé dans un navigateur).
 - Mur d'écrans, réglage général gardé sur le serveur (caméras, nombre par
@@ -332,8 +381,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   amd64 + arm64 (programme compilé en croisé, image finale par
   architecture) ; ⚠ pas encore : installation neuve sur un Pi, hôte
   Proxmox ARM, workflows GitHub (runner ARM, image arm64 publiée).
-- Page d'accueil au choix par navigateur (Paramètres → Interface : vue
-  d'ensemble, mur d'écrans, événements, images ou lecture ; ⚠ pas encore
+- Page d'accueil au choix par navigateur (Paramètres → Interface : centre
+  de contrôle, mur d'écrans, événements, images ou lecture ; ⚠ pas encore
   essayée dans un navigateur).
 - API REST `/api/v1` et WebSocket temps réel
   ([API_CONTRACT.md](../API_CONTRACT.md)) ; double authentification (code

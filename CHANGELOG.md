@@ -5,6 +5,115 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.309 (fork, 2026-12-31)
+
+### Nouveautés
+- **Centre de contrôle** : Vue d'ensemble, Mur d'écrans et Lecture réunis dans une seule entrée du menu, avec deux onglets « Direct » et « Lecture ». Toutes les caméras en direct (flux secondaires, rien n'est décodé sur le serveur), chacune avec son bouton son (coupé au départ, plusieurs caméras écoutables à la fois) et une loupe de zoom numérique (molette, pincement, glisser, double clic).
+- **Caméra en grand** : un clic sur une vignette l'ouvre en grand, en direct, dans le centre de contrôle : zoom jusqu'à ×8, flux secondaire ou HD, son, « Parler », PTZ et préréglages, messages du haut-parleur, ses événements des dernières 24 h et sa frise (un clic ouvre la lecture à cet instant), ← → pour passer à la caméra voisine, Échap pour revenir à la grille.
+- **Menu « IA »** : la reconnaissance d'objets et le serveur MCP quittent les Paramètres pour leur propre page (administrateurs).
+- **Onglet Caméras** : un aperçu en direct de chaque caméra (flux secondaire, sinon une image rafraîchie), qui ouvre sa page.
+
+### Changements
+- Le mur d'écrans n'est plus dans le menu : bouton « Mur plein écran » du centre de contrôle. Les adresses ne changent pas (`/`, `/mur`, `/playback`, liens Home Assistant) ; `/settings?section=ai` mène à la page IA.
+- Barre du téléphone : Direct, Lecture, Événements, Plus. Mode « Bureau » : Direct et Lecture partagent une fenêtre.
+
+### Corrections
+- Sauvegardes vers un service en ligne (rclone) : rclone démarre de nouveau (son mot de passe passe par l'environnement, l'option de fichier n'existe pas) ; après cinq échecs de démarrage, nouvel essai toutes les dix minutes au lieu d'un arrêt jusqu'au redémarrage.
+- Un fichier qui ne passe pas (trop gros pour la destination, illisible) n'arrête plus toute la passe : il est sauté, les autres partent, et la passe signale le nombre de fichiers non envoyés. Un autre RustNVR accepte désormais des fichiers jusqu'à 2 Gio (segments 4K, copies de la base).
+- Après une restauration de la base, un changement de destination ou des événements perdus : la sauvegarde relit ce que la destination contient au lieu de tout renvoyer, et supprime les copies des enregistrements disparus (rétention « suivre »). Les suppressions ne listent plus que les dossiers concernés.
+- Un manifeste de sauvegarde illisible arrête la passe au lieu d'être réécrit (les clés précédentes et le contrôle d'installation sont préservés).
+- Restauration : un gros fichier sur une liaison lente n'échoue plus au bout de dix minutes ; seule une lecture bloquée (deux minutes sans rien recevoir) est interrompue.
+- Restauration de la base : il y a toujours un `rustnvr.db` ; l'ancienne base est gardée à côté et remise en place si l'échange échoue.
+- Réception des sauvegardes : la liste d'une origine ne sort plus de son dossier ; un fichier encore protégé par la durée minimale de conservation ne peut plus être écrasé (409) ; le dossier de réception ne peut plus être un dossier d'enregistrement, ni une origine porter le nom d'une caméra locale (les caméras reçues ne remplacent jamais une caméra locale).
+- Centre de contrôle : le bouton son d'une vignette dit si le son est vraiment entendu (absent du flux, illisible par le navigateur, bloqué jusqu'au prochain clic). La vue en grand démarre avec le son choisi sur sa vignette. Avec la loupe active, un clic ne quitte plus la grille : le double clic remet le zoom à zéro et un bouton ouvre la vue en grand.
+- Vue en grand : Échap ne la ferme plus quand un menu est ouvert. ←/→ ne changent plus de caméra avec Ctrl/Alt/Cmd ni en plein écran. Le zoom reste disponible en plein écran et ne laisse plus de bords noirs après un redimensionnement.
+- Le mur plein écran est accessible sur téléphone. L'onglet Direct ne mène plus à une caméra sans direct (copie reçue, désactivée). L'aperçu dans Caméras affiche « copie de … » ou « Désactivée » au lieu de « Hors ligne ». L'ancien lien Paramètres → IA redirige vers la page IA, et la recherche des paramètres retrouve « IA » et « MCP ».
+
+## 2026.12.308 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegardes vers les services en ligne par rclone** (Google Drive,
+  OneDrive, Dropbox, pCloud, WebDAV, SFTP… tout ce que rclone connaît),
+  configurés **dans l'interface, sans SSH** : Paramètres → Sauvegarde →
+  « Services en ligne (rclone) » → « Ajouter un service » ; les questions
+  de rclone sont présentées une à une (« Accepter les valeurs proposées »
+  pour aller vite). Pour Google Drive et les autres services à connexion
+  OAuth : « Ouvrir la page de connexion », accepter, puis coller l'adresse
+  de la page qui ne s'affiche pas (`http://127.0.0.1:53682/…`) ; repli :
+  coller un jeton obtenu avec `rclone authorize` sur un autre ordinateur.
+  Nouvelle destination « Service en ligne (rclone) » dans l'éditeur de
+  tâche (service et dossier), toujours chiffrée.
+- rclone est facultatif, détecté au démarrage (`RUSTNVR_RCLONE` ou
+  `rclone` du `PATH`) ; il est ajouté à l'image Docker. Les services sont
+  dans `rclone.ui.conf` à côté de `config.toml`, compris dans les
+  sauvegardes de la configuration.
+
+## 2026.12.307 (fork, 2026-12-31)
+
+### Nouveautés
+- **Restauration depuis l'interface**, sans SSH, y compris sur une
+  installation neuve une fois l'administrateur créé : Paramètres →
+  Sauvegarde → « Restaurer » sur une tâche, ou « Ouvrir une sauvegarde… »
+  (dossier, S3 ou autre RustNVR, avec la phrase secrète ou la seule clé de
+  secours). On choisit une version de la configuration (aperçu fichier par
+  fichier), une copie de la base (utilisée au prochain démarrage,
+  l'ancienne gardée en `rustnvr.db.before-restore-…` ; ses comptes
+  remplacent les comptes actuels), des vidéos par caméra et par jours (vers
+  une autre caméra au besoin, protégées de la rétention par défaut) et les
+  images. Tâche de fond avec progression, annulable, qui saute les fichiers
+  déjà présents.
+- **Vérification des sauvegardes** : chaque semaine (réglable de 1 à
+  30 jours) et sur « Vérifier maintenant », quelques fichiers sont relus et
+  déchiffrés en entier et la dernière configuration ouverte ; un fichier
+  abîmé ou manquant met la tâche en alerte (bandeau, notifications,
+  webhooks, Home Assistant).
+- Le manifeste des sauvegardes garde la phrase secrète chiffrée par la clé
+  maîtresse : la clé de secours seule ouvre aussi les configurations.
+
+## 2026.12.306 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegarde vers un autre RustNVR** (une autre maison, un ami) :
+  Paramètres → Sauvegarde → « Recevoir des sauvegardes » sur le récepteur
+  (dossier, origines avec quota, garde minimale et maximale) ; chaque
+  origine reçoit un code, affiché une seule fois, à coller dans une tâche de
+  l'émetteur de type « Un autre RustNVR » (adresse en https://, ou http://
+  vers une adresse du réseau local, avec avertissement). Enregistrements,
+  images et événements arrivent tels quels ; configuration et base restent
+  chiffrées. Le code n'ouvre que son origine, jamais le reste du récepteur.
+- **Consultation des sauvegardes reçues** : les caméras d'une origine
+  montrée apparaissent dans la liste avec le badge « copie de … », avec
+  chronologie, lecture, export, miniatures et événements cherchables ; ni
+  direct, ni mur, ni accueil du direct, ni MQTT / Home Assistant, et leurs
+  événements ne déclenchent aucune notification.
+- Les sauvegardes envoient aussi le nom des caméras (manifeste) et les
+  événements de chaque jour (`events/<caméra>/<jour>.jsonl`), utiles à la
+  restauration.
+
+## 2026.12.305 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegardes** (Paramètres → Sauvegarde), façon « Hyper Backup » : des
+  tâches qui copient les enregistrements, les images (vignettes,
+  time-lapses), la base (événements, comptes, réglages) et la configuration
+  vers un disque, un partage ou un prestataire compatible S3 (Backblaze,
+  Wasabi, OVH, Scaleway, Google Cloud Storage, MinIO…). Au fil de l'eau
+  (chaque enregistrement dès qu'il est terminé) ou à heures fixes (la nuit),
+  avec un débit maximal. Chiffrées avant l'envoi (ChaCha20-Poly1305, une clé
+  par installation protégée par la phrase secrète), compressées au choix
+  (zstd, la vidéo n'est jamais réencodée). Elles suivent la chronologie du
+  serveur (ce que la rétention supprime est supprimé) ou gardent plus
+  longtemps (N jours, tout). Un disque mort ou non monté ne vide jamais une
+  sauvegarde, et trop de suppressions d'un coup attendent une confirmation.
+  Indicateur de la règle 3-2-1, feuille de secours imprimable (clé de
+  secours), alerte quand une sauvegarde ne réussit plus : bandeau et
+  notifications de l'interface, nouveau type d'appel « Sauvegarde en
+  alerte » des webhooks (Discord, ntfy, Telegram, JSON), et dans Home
+  Assistant les entités « Sauvegarde en alerte », « Dernière sauvegarde »
+  et le bouton « Sauvegarder maintenant ».
+- La sauvegarde automatique de la configuration devient une tâche de
+  sauvegarde, avec ses réglages, son dossier et ses fichiers.
+
 ## 2026.12.304 (fork, 2026-12-30)
 
 ### Nouveautés

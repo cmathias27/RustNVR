@@ -3,6 +3,7 @@
 //! can be changed at run time through the API.
 
 mod autobackup;
+mod backup_jobs;
 mod backups;
 mod clips;
 mod coral;
@@ -17,7 +18,9 @@ mod parked;
 mod photo;
 mod plates;
 mod ptz;
+mod rclone;
 mod replay;
+mod restore;
 mod restream;
 mod speech;
 mod timelapse;
@@ -26,6 +29,7 @@ mod turning;
 mod unrecognized;
 mod updates;
 mod usb;
+mod vault;
 mod webhooks;
 
 use crate::{camera_store, storage_store};
@@ -208,6 +212,7 @@ impl Storage {
             root: self.local_dir.clone(),
             require_mount: false,
             managed: false,
+            received: false,
             retention: self.local_retention,
             remote: None,
             upload: None,
@@ -218,6 +223,7 @@ impl Storage {
             root: d.path.clone(),
             require_mount: d.require_mount,
             managed: d.managed,
+            received: false,
             retention: d.retention(),
             remote: d.remote.clone(),
             upload: None,
@@ -516,6 +522,7 @@ impl State {
                     } else {
                         Vec::new()
                     },
+                    received_from: None,
                     motion_enabled: self.motion.get(&cam.id).is_some_and(|m| m.enabled),
                     motion_camera_only: self
                         .motion
@@ -597,6 +604,14 @@ struct Shared {
     managed_mcp_file: Option<PathBuf>,
     /// The configuration file (backups).
     config_file: Option<PathBuf>,
+    /// The backup jobs (Paramètres → Sauvegarde).
+    /// The backup opened for a restore.
+    restores: restore::Restores,
+    backup_jobs: backup_jobs::BackupJobs,
+    /// rclone (online services), or why it cannot be used.
+    rclone: Result<Arc<rustnvr_backup::Rclone>, String>,
+    /// The receiver of the backups of other RustNVR.
+    vault: vault::Vault,
     /// Automatic backups of the configuration.
     auto_backup: autobackup::AutoBackups,
     mqtt: tokio::sync::Mutex<MqttRuntime>,
@@ -693,20 +708,30 @@ impl Shared {
             .clone()
     }
 
-    /// Destinations for the API, with the upload state of remote ones.
+    /// Destinations for the API, with the upload state of remote ones, and
+    /// those of the backups received (hidden from the storage settings).
     fn destination_infos(&self, state: &State) -> Vec<DestinationInfo> {
         let status = self.upload_status.lock().unwrap_or_else(|e| e.into_inner());
         let mut infos = state.storage.infos();
         for i in &mut infos {
             i.upload = status.get(&i.id).cloned();
         }
+        infos.extend(self.vault.destination_infos());
         infos
+    }
+
+    /// Cameras for the API: those of this server, then those received from
+    /// other RustNVR (read-only).
+    fn camera_sources(&self, state: &State) -> Vec<CameraSource> {
+        let mut cameras = state.sources();
+        cameras.extend(self.vault.camera_sources());
+        cameras
     }
 
     fn publish(&self, state: &State) {
         if let Some(api) = self.api.get() {
             api.set_detection_paused(self.engine.detection_paused.load(Ordering::Relaxed));
-            api.set_cameras(state.sources());
+            api.set_cameras(self.camera_sources(state));
             api.set_destinations(self.destination_infos(state));
         }
         let _ = self.engine.events.send(NvrEvent::CamerasChanged);
@@ -875,8 +900,12 @@ impl Nvr {
         // Recording does not depend on the database: without it, only
         // events and motion detection are unavailable.
         let data_dir = config.storage.data_dir();
+        let restored = restore::apply_restored_database(&data_dir);
         let database = match Database::open_after(&data_dir, last_alive(&data_dir)).await {
-            Ok(db) => Some(db),
+            Ok(db) => {
+                restore::after_start(&db, &data_dir, restored).await;
+                Some(db)
+            }
             Err(e) => {
                 warn!(dir = %data_dir.display(), error = %e, "cannot open the database: events and motion detection unavailable");
                 None
@@ -964,6 +993,11 @@ impl Nvr {
             mcp: std::sync::RwLock::new(config.mcp.clone()),
             managed_mcp_file: config.managed_mcp_file.clone(),
             config_file: config.config_file.clone(),
+            // First: it may take the automatic backup over.
+            backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
+            rclone: rclone::detect(config.config_file.as_deref()).await,
+            restores: restore::Restores::default(),
+            vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
             managed_settings_file: config.managed_settings_file.clone(),
@@ -1019,6 +1053,8 @@ impl Nvr {
             tokio::spawn(journeys::run(shared.clone(), cancel.child_token())),
             tokio::spawn(event_clips::run(shared.clone(), cancel.child_token())),
             tokio::spawn(autobackup::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(backup_jobs::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(vault::run(shared.clone(), cancel.child_token())),
         ];
         if let Some(db) = &database {
             background.push(tokio::spawn(index::run_indexer(
@@ -1119,6 +1155,9 @@ impl Nvr {
         }
         restream::stop(&self.shared).await;
         self.shared.engine.cancel.cancel();
+        if let Ok(r) = &self.shared.rclone {
+            r.stop().await;
+        }
         let running: Vec<CameraRuntime> = self
             .shared
             .state
@@ -1193,6 +1232,16 @@ async fn protected_ranges(shared: &Shared) -> Protected {
     }
 }
 
+/// Tells the backups which segments of `destination` were deleted.
+fn announce_deleted(shared: &Shared, destination: &str, paths: Vec<PathBuf>) {
+    if !paths.is_empty() {
+        let _ = shared.engine.events.send(NvrEvent::SegmentsDeleted {
+            destination: destination.to_owned(),
+            paths,
+        });
+    }
+}
+
 /// Applies retention to every available destination with a policy.
 async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
     let mut wait = RETENTION_FIRST_RUN;
@@ -1233,6 +1282,7 @@ async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
                 if report.deleted > 0 {
                     info!(%camera, destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, "retention: old recordings of the camera deleted");
                 }
+                announce_deleted(&shared, &dest.id, report.removed);
                 for e in report.errors.iter().take(5) {
                     warn!(%camera, destination = %dest.id, error = %e, "retention: cannot delete");
                 }
@@ -1259,6 +1309,7 @@ async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
             if report.deleted > 0 {
                 info!(destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, kept_mb = report.kept_bytes / 1_000_000, "retention: old recordings deleted");
             }
+            announce_deleted(&shared, &dest.id, report.removed);
             for e in report.errors.iter().take(5) {
                 warn!(destination = %dest.id, error = %e, "retention: cannot delete");
             }
@@ -2341,6 +2392,237 @@ impl NvrControl for Controller {
         Box::pin(async move { autobackup::set(&self.0, input).await })
     }
 
+    fn backups(&self) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move { Ok(backup_jobs::view(&self.0).await) })
+    }
+
+    fn set_backup_settings(
+        &self,
+        origin: String,
+        passphrase: Option<String>,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::set_settings(&self.0, origin, passphrase).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn save_backup_job(
+        &self,
+        id: Option<String>,
+        job: rustnvr_core::config::BackupJob,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::save_job(&self.0, id, job).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn delete_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::delete_job(&self.0, &id).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn run_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::run_job(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn confirm_backup_deletes(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::confirm_deletes(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn test_backup_job(&self, id: String) -> BoxFuture<'_, Result<String, ControlError>> {
+        Box::pin(async move { backup_jobs::test_job(&self.0, &id).await })
+    }
+
+    fn backup_recovery(
+        &self,
+        passphrase: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupRecovery, ControlError>> {
+        Box::pin(async move {
+            let (origin, recovery_code, targets) = backup_jobs::recovery(&self.0, &passphrase)?;
+            Ok(rustnvr_api::BackupRecovery {
+                origin,
+                recovery_code,
+                targets,
+            })
+        })
+    }
+
+    fn verify_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::verify_job(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn restore_open(
+        &self,
+        input: rustnvr_api::RestoreOpenInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RestoreCatalog, ControlError>> {
+        Box::pin(async move { restore::open(&self.0, input).await })
+    }
+
+    fn restore_config_inspect(
+        &self,
+        path: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupPreview, ControlError>> {
+        Box::pin(async move { restore::config_inspect(&self.0, &path).await })
+    }
+
+    fn restore_config_apply(
+        &self,
+        path: String,
+        files: Vec<String>,
+        motion: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupRestored, ControlError>> {
+        Box::pin(async move { restore::config_apply(&self.0, &path, files, motion).await })
+    }
+
+    fn restore_run(
+        &self,
+        input: rustnvr_api::RestoreRunInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { restore::run(&self.0, input).await })
+    }
+
+    fn restore_state(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::state(&self.0).await) })
+    }
+
+    fn restore_cancel(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::cancel(&self.0).await) })
+    }
+
+    fn restore_close(&self) -> BoxFuture<'_, Result<rustnvr_api::RestoreState, ControlError>> {
+        Box::pin(async move { Ok(restore::close(&self.0).await) })
+    }
+
+    fn rclone(&self) -> BoxFuture<'_, Result<rustnvr_api::RcloneView, ControlError>> {
+        Box::pin(async move { Ok(rclone::view(&self.0).await) })
+    }
+
+    fn rclone_providers(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<rustnvr_api::RcloneProvider>, ControlError>> {
+        Box::pin(async move { rclone::providers(&self.0).await })
+    }
+
+    fn rclone_create(
+        &self,
+        name: String,
+        kind: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::create(&self.0, &name, &kind).await })
+    }
+
+    fn rclone_answer(
+        &self,
+        name: String,
+        state: String,
+        result: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::answer(&self.0, &name, &state, &result).await })
+    }
+
+    fn rclone_delete(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneView, ControlError>> {
+        Box::pin(async move { rclone::delete(&self.0, &name).await })
+    }
+
+    fn rclone_test(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneTest, ControlError>> {
+        Box::pin(async move { rclone::test(&self.0, &name).await })
+    }
+
+    fn rclone_authorize(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneAuthorize, ControlError>> {
+        Box::pin(async move { rclone::authorize(&self.0, &name).await })
+    }
+
+    fn rclone_authorize_finish(
+        &self,
+        name: String,
+        state: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::authorize_finish(&self.0, &name, &state, &address).await })
+    }
+
+    fn rclone_authorize_cancel(&self, name: String) -> BoxFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move { rclone::authorize_cancel(&self.0, &name).await })
+    }
+
+    fn vault(&self) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { Ok(vault::view(&self.0).await) })
+    }
+
+    fn set_vault(
+        &self,
+        input: rustnvr_api::VaultInput,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { vault::set(&self.0, input).await })
+    }
+
+    fn save_vault_origin(
+        &self,
+        id: Option<String>,
+        input: rustnvr_api::VaultOriginInput,
+    ) -> BoxFuture<'_, Result<(rustnvr_api::VaultView, Option<rustnvr_api::VaultCode>), ControlError>>
+    {
+        Box::pin(async move { vault::save_origin(&self.0, id, input).await })
+    }
+
+    fn vault_origin_code(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultCode, ControlError>> {
+        Box::pin(async move { vault::origin_code(&self.0, id).await })
+    }
+
+    fn delete_vault_origin(
+        &self,
+        id: String,
+        files: bool,
+    ) -> BoxFuture<'_, Result<rustnvr_api::VaultView, ControlError>> {
+        Box::pin(async move { vault::delete_origin(&self.0, id, files).await })
+    }
+
+    fn vault_received(
+        &self,
+        origin: String,
+        path: String,
+        file: std::path::PathBuf,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move { vault::received(&self.0, origin, path, file).await })
+    }
+
     fn run_auto_backup(&self) -> BoxFuture<'_, Result<rustnvr_api::AutoBackupRun, ControlError>> {
         Box::pin(async move {
             let run = autobackup::run_now(&self.0).await;
@@ -2558,7 +2840,10 @@ async fn start_web(
     }
     let (sources, destinations) = {
         let state = shared.state.lock().await;
-        (state.sources(), shared.destination_infos(&state))
+        (
+            shared.camera_sources(&state),
+            shared.destination_infos(&state),
+        )
     };
     let config_auth = auth.clone();
     let state = ApiState::new(
@@ -2569,6 +2854,7 @@ async fn start_web(
         LiveSettings::from(&config.live),
     );
     state.set_destinations(destinations);
+    state.set_vault(shared.vault.receiver());
     state.set_detection_paused(shared.engine.detection_paused.load(Ordering::Relaxed));
     if let Some(db) = &shared.database {
         state.set_database(db.clone());
@@ -2593,6 +2879,7 @@ async fn start_web(
         }
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
+    state.set_rclone_available(shared.rclone.is_ok());
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
     if let Some(dir) = shared.lang_dir() {
         state.set_lang_dir(dir);
@@ -2742,6 +3029,8 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::ObjectSnapshot { .. }
                 | NvrEvent::Crossing { .. }
                 | NvrEvent::StorageState { .. }
+                | NvrEvent::SegmentsDeleted { .. }
+                | NvrEvent::BackupState { .. }
                 | NvrEvent::Presence { .. }
                 | NvrEvent::PictureState { .. }
                 | NvrEvent::MotionSettingsChanged { .. }
@@ -2996,6 +3285,7 @@ async fn run_disk_monitor(shared: Arc<Shared>, cancel: CancellationToken) {
             .collect();
         let percent = shared.general().low_space_percent;
         let protected = protected_ranges(&shared).await;
+        let bus = shared.engine.events.clone();
         let checked = tokio::task::spawn_blocking(move || {
             let mut low = Vec::new();
             for (dest, retention) in targets {
@@ -3010,6 +3300,12 @@ async fn run_disk_monitor(shared: Arc<Shared>, cancel: CancellationToken) {
                     if disk.free_bytes < reserve {
                         let report = free_space(&dest.root, reserve - disk.free_bytes, &protected);
                         warn!(destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, reserve_gb = min_gb, "free space below the reserve: oldest recordings deleted");
+                        if !report.removed.is_empty() {
+                            let _ = bus.send(NvrEvent::SegmentsDeleted {
+                                destination: dest.id.clone(),
+                                paths: report.removed,
+                            });
+                        }
                         for e in report.errors.iter().take(5) {
                             warn!(destination = %dest.id, error = %e, "cannot delete");
                         }

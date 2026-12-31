@@ -178,7 +178,7 @@ export function Topbar() {
   return (
     <header className="sticky top-0 z-30 flex min-h-[60px] flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-7 lg:min-h-[72px] border-b border-line bg-bg/95 px-4 py-3 backdrop-blur lg:px-6">
       {/* Phones: the mark leads home; the menu is « Plus » in the bottom bar. */}
-      <Link to="/" className="lg:hidden" aria-label={t('common.overview')}>
+      <Link to="/" className="lg:hidden" aria-label={t('nav.controlCenter')}>
         <Logo compact />
       </Link>
 
