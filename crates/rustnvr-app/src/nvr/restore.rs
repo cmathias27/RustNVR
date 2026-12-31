@@ -26,6 +26,13 @@ use tracing::{info, warn};
 
 /// The database restored, used from the next start (in the data folder).
 pub(super) const RESTORED_DB: &str = "rustnvr.db.restore";
+
+/// Removes a staged restored database together with its -wal/-shm.
+fn remove_staged(staged: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(with_suffix(staged, suffix));
+    }
+}
 /// Periods protected by restores, made again in a restored database at the
 /// next start (it does not have them).
 const RESTORED_PROTECT: &str = "rustnvr.db.restore-protect.json";
@@ -862,22 +869,51 @@ pub(super) fn apply_restored_database(data_dir: &Path) -> bool {
         .strftime("%Y%m%d-%H%M%S")
         .to_string();
     let kept = data_dir.join(format!("rustnvr.db.before-restore-{stamp}"));
+
+    // Stage the restored database (with its -wal/-shm) beside the current
+    // one, then set it aside and swap atomically: there is never a moment
+    // without a rustnvr.db.
+    let staged = data_dir.join(format!("{RESTORED_DB}.staged-{stamp}"));
+    let mut ok = true;
+    for suffix in ["", "-wal", "-shm"] {
+        let from = with_suffix(&restored, suffix);
+        if from.exists() && let Err(e) = std::fs::rename(&from, with_suffix(&staged, suffix)) {
+            warn!(error = %e, "restored database not used: cannot stage it");
+            ok = false;
+        }
+    }
+    if !ok {
+        let _ = remove_staged(&staged);
+        return false;
+    }
     for suffix in ["", "-wal", "-shm"] {
         let from = with_suffix(&current, suffix);
         if from.exists()
             && let Err(e) = std::fs::rename(&from, with_suffix(&kept, suffix))
         {
             warn!(error = %e, "restored database not used: the current one cannot be set aside");
+            // Put the staged one back so nothing is lost.
+            for s in ["", "-wal", "-shm"] {
+                let _ = std::fs::rename(with_suffix(&staged, s), with_suffix(&restored, s));
+            }
             return false;
         }
     }
-    match std::fs::rename(&restored, &current) {
+    match std::fs::rename(&staged, &current) {
         Ok(()) => {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::rename(with_suffix(&staged, suffix), with_suffix(&current, suffix));
+            }
             info!(kept = %kept.display(), "restored database in use, the previous one kept");
             true
         }
         Err(e) => {
             warn!(error = %e, "restored database not used");
+            // Restore the current database we set aside.
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::rename(with_suffix(&kept, suffix), with_suffix(&current, suffix));
+            }
+            let _ = remove_staged(&staged);
             false
         }
     }
@@ -905,10 +941,24 @@ mod tests {
         assert!(!apply_restored_database(d));
         std::fs::write(d.join("rustnvr.db"), b"old").expect("write");
         std::fs::write(d.join("rustnvr.db-wal"), b"old wal").expect("write");
+        std::fs::write(d.join("rustnvr.db-shm"), b"old shm").expect("write");
         std::fs::write(d.join(RESTORED_DB), b"new").expect("write");
+        let wal = format!("{RESTORED_DB}-wal");
+        let shm = format!("{RESTORED_DB}-shm");
+        std::fs::write(d.join(&wal), b"new wal").expect("write");
+        std::fs::write(d.join(&shm), b"new shm").expect("write");
         assert!(apply_restored_database(d));
         assert_eq!(std::fs::read(d.join("rustnvr.db")).expect("read"), b"new");
-        assert!(!d.join("rustnvr.db-wal").exists());
+        assert_eq!(
+            std::fs::read(d.join("rustnvr.db-wal")).expect("read"),
+            b"new wal"
+        );
+        assert_eq!(
+            std::fs::read(d.join("rustnvr.db-shm")).expect("read"),
+            b"new shm"
+        );
+        assert!(!d.join(&wal).exists());
+        assert!(!d.join(&shm).exists());
         assert!(!d.join(RESTORED_DB).exists());
         let kept: Vec<String> = std::fs::read_dir(d)
             .expect("dir")
@@ -916,7 +966,21 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with("rustnvr.db.before-restore-"))
             .collect();
-        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept.len(), 3, "{kept:?}");
         assert!(kept.iter().any(|n| n.ends_with("-wal")));
+        assert!(kept.iter().any(|n| n.ends_with("-shm")));
+    }
+
+    #[test]
+    fn a_restored_database_is_atomic() {
+        let dir = tempfile::tempdir().expect("dir");
+        let d = dir.path();
+        std::fs::write(d.join("rustnvr.db"), b"old").expect("write");
+        std::fs::write(d.join(RESTORED_DB), b"new").expect("write");
+        assert!(apply_restored_database(d));
+        assert_eq!(std::fs::read(d.join("rustnvr.db")).expect("read"), b"new");
+        assert!(!d.join(RESTORED_DB).exists());
+        // No intermediate state leaves the folder without a database.
+        assert!(d.join("rustnvr.db").exists());
     }
 }

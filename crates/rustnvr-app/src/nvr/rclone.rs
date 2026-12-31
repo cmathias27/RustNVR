@@ -11,12 +11,15 @@ use rustnvr_api::{
 use rustnvr_backup::rclone::{QuestionKind, Step};
 use rustnvr_backup::{Rclone, TargetError, TargetErrorKind};
 use rustnvr_core::config::MANAGED_RCLONE_FILE;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
 
 /// rclone when it works and RustNVR has a configuration file, or why not.
-pub(super) async fn detect(config_file: Option<&Path>) -> Result<Arc<Rclone>, String> {
+pub(super) async fn detect(
+    config_file: Option<&Path>,
+    data_dir: PathBuf,
+) -> Result<Arc<Rclone>, String> {
     let program = rustnvr_backup::rclone::program();
     if !rustnvr_backup::rclone::works(program.as_os_str()).await {
         info!(rclone = %program.display(), "rclone not found: backups to online services unavailable");
@@ -33,6 +36,7 @@ pub(super) async fn detect(config_file: Option<&Path>) -> Result<Arc<Rclone>, St
     Ok(Rclone::new(
         program,
         config_file.with_file_name(MANAGED_RCLONE_FILE),
+        data_dir,
     ))
 }
 

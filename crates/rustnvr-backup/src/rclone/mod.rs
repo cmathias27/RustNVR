@@ -239,10 +239,12 @@ fn check_name(name: &str) -> Result<(), TargetError> {
     }
 }
 
-/// The `rclone rcd` running.
+/// The `rclone rcd` running, and its password file (owner only, removed at
+/// stop: never in environment variables).
 struct Running {
     child: tokio::process::Child,
     client: Client,
+    pass_file: PathBuf,
 }
 
 /// How to call the `rclone rcd` running.
@@ -332,6 +334,7 @@ struct Pending {
 pub struct Rclone {
     program: PathBuf,
     config_file: PathBuf,
+    data_dir: PathBuf,
     http: reqwest::Client,
     daemon: Mutex<Daemon>,
     /// `rclone authorize` commands asked by a `config_token` question, by
@@ -381,10 +384,11 @@ fn create_private(path: &Path) -> std::io::Result<()> {
 impl Rclone {
     /// rclone `program`, its services in `config_file` (created owner only
     /// when needed). Nothing is started yet.
-    pub fn new(program: PathBuf, config_file: PathBuf) -> std::sync::Arc<Self> {
+    pub fn new(program: PathBuf, config_file: PathBuf, data_dir: PathBuf) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             program,
             config_file,
+            data_dir,
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
@@ -449,6 +453,17 @@ impl Rclone {
             .port();
         let user = random_hex(8)?;
         let pass = Secret::new(random_hex(24)?);
+        // The daemon listens on 127.0.0.1 only; its password goes into a
+        // private file (`--rc-passfile`), never in environment variables
+        // (which every local user can read in /proc).
+        let pass_file = self.data_dir.join(format!("rclone-rc-{port}.pass"));
+        create_private(&pass_file).map_err(|e| {
+            TargetError::unavailable(format!("rclone : fichier de mot de passe ({e})"))
+        })?;
+        std::fs::write(&pass_file, pass.expose()).map_err(|e| {
+            let _ = std::fs::remove_file(&pass_file);
+            TargetError::unavailable(format!("rclone : fichier de mot de passe ({e})"))
+        })?;
         // Below the recording: `nice` when the system has it.
         let nice = Path::new("/usr/bin/nice");
         let mut cmd = if nice.exists() {
@@ -461,8 +476,10 @@ impl Rclone {
         cmd.arg("rcd")
             .arg(format!("--rc-addr=127.0.0.1:{port}"))
             .arg("--rc-serve")
-            .env("RCLONE_RC_USER", &user)
-            .env("RCLONE_RC_PASS", pass.expose())
+            .arg("--rc-user")
+            .arg(&user)
+            .arg("--rc-passfile")
+            .arg(&pass_file)
             .env("RCLONE_CONFIG", &self.config_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -507,7 +524,11 @@ impl Rclone {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         tracing::info!("rclone started");
-        Ok(Running { child, client })
+        Ok(Running {
+            child,
+            client,
+            pass_file,
+        })
     }
 
     /// Stops the daemon (and an authorization running) for good.
@@ -518,6 +539,9 @@ impl Rclone {
         if let Some(mut r) = d.running.take() {
             let _ = r.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), r.child.wait()).await;
+            let _ = std::fs::remove_file(&r.pass_file);
+            let _ = std::fs::remove_file(format!("{}-wal", r.pass_file.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", r.pass_file.display()));
         }
     }
 
