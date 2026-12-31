@@ -17,7 +17,7 @@ import type { NvrEvent } from '../../types/api'
 import { EventRow } from '../events/EventCard'
 import { Banners } from '../layout/AppLayout'
 import { Logo } from '../layout/Logo'
-import { NAV_ITEMS, navItems } from '../layout/nav'
+import { navItems, pageEntry } from '../layout/nav'
 import { Notifications, PILL, PILL_DOT, Profile } from '../layout/Topbar'
 import { Meter } from '../ui/Meter'
 import { Popover } from '../ui/Popover'
@@ -237,7 +237,7 @@ export function Desktop() {
 
   const cameras = useLive((s) => s.cameras)
   const names = useMemo(() => new Map(cameras.map((c) => [`/cameras/${encodeURIComponent(c.id)}`, c.name])), [cameras])
-  const titleOf = (app: string) => NAV_ITEMS.find((i) => i.to === app)?.label ?? names.get(app) ?? t('common.cameras')
+  const titleOf = (app: string) => pageEntry(app)?.label ?? names.get(app) ?? t('common.cameras')
 
   const active = front(desk.wins)
   // One list in the order of creation: an element moved in the page would load its frame again.
