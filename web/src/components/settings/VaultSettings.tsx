@@ -269,7 +269,7 @@ export function VaultSettings() {
   const dirReason = dir.trim() && !dir.trim().startsWith('/') ? t('vault.dirAbsolute') : busy ? t('backupSettings.pleaseWait') : null
 
   return (
-    <div className="space-y-4 border-t border-line pt-5">
+    <div className="space-y-4">
       <div className="space-y-1">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           <Inbox className="size-4" aria-hidden />

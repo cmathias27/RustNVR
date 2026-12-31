@@ -68,8 +68,9 @@ src/
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
     storage/            StorageCard
-    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings, BackupSettings + BackupJobs/BackupJobEditor/RecoverySheet (sauvegardes, règle 3-2-1, feuille de secours imprimée dans une fenêtre à part ; destination « Un autre RustNVR » ; « Vérifier maintenant ») + RestorePanel (« Restaurer » sur une tâche ou « Ouvrir une sauvegarde… » : configuration via `ConfigPreview` de BackupSettings, base, vidéos par caméra et jours, images, progression ; champs de destination `TargetFields` partagés avec l'éditeur) + RcloneServices (« Services en ligne (rclone) » : liste, test, ajout par les questions génériques de rclone, OAuth en deux étapes ; destination « Service en ligne (rclone) » dans `TargetFields`) + VaultSettings (« Recevoir des sauvegardes » : origines, code montré une seule fois)
-  pages/                Control (centre de contrôle), Cameras, CameraDetail, Events, Images, Timelapses, Playback, Wall, Ai, Storage, Settings, About
+    backup/             page Sauvegarde : BackupStatus (état global, règle 3-2-1 en une ligne, « Nouvelle sauvegarde »), JobCard (une carte par tâche), PassphraseForm (nom de l'installation, phrase secrète), words.ts (phrases « Vidéos, images et configuration → … ») ; logique pure dans lib/backup.ts (testée par tests/backup.test.ts)
+    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings, BackupSettings (`ConfigFile` : fichier de configuration téléchargé / analysé / restauré ; `ConfigPreview`) + BackupJobEditor (assistant en 5 étapes Quoi → Où → Quand → Conservation → Résumé, `TargetFields` et `Choice`) + RecoverySheet (feuille de secours imprimée dans une fenêtre à part) + RestorePanel (« Restaurer » sur une tâche ou « Ouvrir une sauvegarde… » : configuration via `ConfigPreview` de BackupSettings, base, vidéos par caméra et jours, images, progression ; champs de destination `TargetFields` partagés avec l'éditeur) + RcloneServices (« Services en ligne (rclone) » : liste, test, ajout par les questions génériques de rclone, OAuth en deux étapes ; destination « Service en ligne (rclone) » dans `TargetFields`) + VaultSettings (« Recevoir des sauvegardes » : origines, code montré une seule fois)
+  pages/                Control (centre de contrôle), Cameras, CameraDetail, Events, Images, Timelapses, Playback, Wall, Ai, Backup, Storage, Settings, About
 ```
 
 Règles :
@@ -263,6 +264,23 @@ sinon le type ; « Manuel » reste « Manuel ». Caméra, période et types sont
 gardés dans `localStorage` (`useStoredValue`, clés `rustnvr.events.*`) ; une
 caméra disparue revient à « Toutes », et sans IA seuls les types sans IA
 restent cochés.
+
+La page Sauvegarde (`/backup`, menu « Sauvegarde », administrateurs, hors
+des Paramètres depuis la 2026.12.310 ; `/settings?section=backup` y mène
+encore, et `windowOf` ouvre ces anciennes adresses dans la fenêtre de la
+page en mode Bureau) montre en haut l'état global (`globalState` : tout va
+bien / N en alerte / en cours / toutes arrêtées, dernière réussite, règle
+3-2-1) et le bouton « Nouvelle sauvegarde » ; sans phrase secrète, la
+première étape la demande. Onglets (`?tab=`) : Tâches (une `JobCard` par
+tâche : pastille d'état `jobState`, dernière / prochaine, phrase de contenu
+→ destination, erreur en clair, « Plus » pour les chiffres, Vérifier,
+Tester, Supprimer), Restaurer (`RestorePanel` d'une tâche ou « Ouvrir une
+sauvegarde… », puis « Fichier de configuration »), Destinations (lien vers
+Stockage, `RcloneServices`), Recevoir (`VaultSettings`), Secours (phrase
+secrète, feuille de secours). L'assistant remplace les onglets pendant la
+création ou la modification ; une tâche enregistrée peut sauter à n'importe
+quelle étape. Aucune route nouvelle : tout passe par `/backups`, `/backup`,
+`/restore`, `/rclone` et `/vault`.
 
 ## Palette et visualisations
 

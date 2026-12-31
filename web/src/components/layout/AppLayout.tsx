@@ -129,7 +129,7 @@ function BackupBanner() {
     <div role="alert" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-err/40 bg-err/10 px-4 py-1.5 text-center text-xs text-err">
       <ShieldAlert className="size-4 shrink-0" aria-hidden />
       {t('appLayout.backupProblem')} {problems.map((p) => p.name).join(', ')}
-      <Link to="/settings?section=backup" className="font-medium underline">
+      <Link to="/backup" className="font-medium underline">
         {t('appLayout.backupProblemLink')}
       </Link>
     </div>

@@ -31,16 +31,17 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   (le serveur en marche répond-il ? Contrôle de santé de l'image Docker),
   `reset-password` (mot de passe perdu : nouveau mot de passe d'un compte,
   rendu administrateur).
-- Sauvegarde et restauration de la configuration (Paramètres → Sauvegarde) :
+- Sauvegarde et restauration de la configuration (Sauvegarde → Restaurer →
+  « Fichier de configuration ») :
   un fichier chiffré par une phrase secrète (caméras et leurs mots de passe,
   stockage, MQTT, IA, webhooks, zones et lignes, mur, flèches des trajets),
   restauré avec un aperçu,
-  fichier par fichier. Sauvegarde automatique (chaque jour, semaine…) dans
-  le dossier `.rustnvr-backups` du NAS ou du disque local, les dernières
-  gardées ; jamais dans le point de montage d'un NAS absent (testé sur un
-  dossier temporaire, ⚠ pas encore sur le NAS).
-- Sauvegardes des enregistrements, images, base et configuration
-  (Paramètres → Sauvegarde) vers un disque, un partage ou un stockage
+  fichier par fichier. L'ancienne sauvegarde automatique de la
+  configuration est devenue une tâche de sauvegarde comme les autres.
+- Sauvegardes des enregistrements, images, base et configuration (page
+  **Sauvegarde** du menu, et son icône en mode Bureau ; état global en
+  haut, une carte par tâche, assistant en cinq étapes Quoi → Où → Quand →
+  Conservation → Résumé) vers un disque, un partage ou un stockage
   compatible S3 : instantanées ou programmées, chiffrées (clé de secours
   imprimable), compressées au choix, qui suivent la rétention du serveur ou
   gardent plus longtemps, avec garde-fous contre les suppressions massives,
@@ -74,8 +75,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
 - Sauvegarde vers **un service en ligne par rclone** (Google Drive,
   OneDrive, Dropbox, pCloud, WebDAV, SFTP… tous les services de rclone),
   rclone étant installé sur le serveur (il l'est dans l'image Docker) : les
-  services se configurent dans Paramètres → Sauvegarde → « Services en
-  ligne (rclone) », par les questions de rclone lui-même présentées en
+  services se configurent dans Sauvegarde → Destinations, par les questions de rclone lui-même présentées en
   formulaire, **sans SSH**, connexion OAuth comprise (ouvrir la page du
   service, accepter, coller l'adresse de la page d'arrivée). Toujours
   chiffrée ; « Tester » montre l'espace libre. Testé avec un vrai rclone

@@ -88,6 +88,7 @@ const TimelapsesPage = lazyPage(() => import('./pages/TimelapsesPage').then((m) 
 const PlaybackPage = lazyPage(() => import('./pages/PlaybackPage').then((m) => m.PlaybackPage))
 const StoragePage = lazyPage(() => import('./pages/StoragePage').then((m) => m.StoragePage))
 const AiPage = lazyPage(() => import('./pages/AiPage').then((m) => m.AiPage))
+const BackupPage = lazyPage(() => import('./pages/BackupPage').then((m) => m.BackupPage))
 const SettingsPage = lazyPage(() => import('./pages/SettingsPage').then((m) => m.SettingsPage))
 const AboutPage = lazyPage(() => import('./pages/AboutPage').then((m) => m.AboutPage))
 const WallPage = lazyPage(() => import('./pages/WallPage').then((m) => m.WallPage))
@@ -126,12 +127,16 @@ function Routes() {
   const oldAi = path === '/settings' && query.get('section') === 'ai'
   const ai = path === '/ai' || oldAi
   const aiTarget = query.get('tab') === 'mcp' ? '/ai?tab=mcp' : '/ai'
-  // The address becomes /ai (menu, window of the desktop), in place of the old one.
+  // Paramètres → Sauvegarde too (2026.12.310).
+  const oldBackup = path === '/settings' && query.get('section') === 'backup'
+  const backup = path === '/backup' || oldBackup
+  // The address becomes /ai or /backup (menu, window of the desktop), in place of the old one.
   useEffect(() => {
     if (oldAi) navigate(aiTarget, { replace: true })
-  }, [oldAi, aiTarget])
+    else if (oldBackup) navigate('/backup', { replace: true })
+  }, [oldAi, aiTarget, oldBackup])
   const detail = matchPath('/cameras/:id', path)
-  if (viewer && adminPage(ai ? '/ai' : path))
+  if (viewer && adminPage(ai ? '/ai' : backup ? '/backup' : path))
     page = (
       <Card>
         <EmptyState title={t('app.pageForAdministratorsOnly')}>
@@ -151,6 +156,7 @@ function Routes() {
   else if (path === '/playback') page = <PlaybackPage />
   else if (path === '/storage') page = <StoragePage />
   else if (ai) page = <AiPage />
+  else if (backup) page = <BackupPage />
   else if (path === '/settings') page = <SettingsPage />
   else if (path === '/about') page = <AboutPage />
   else

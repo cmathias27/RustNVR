@@ -1,16 +1,11 @@
-import { Download, FileSearch, Play, RotateCcw, Save } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Download, FileSearch, RotateCcw } from 'lucide-react'
+import { useState } from 'react'
 import { describeError } from '../../api/client'
-import { createBackup, getAutoBackup, getDestinations, inspectBackup, restoreBackup, runAutoBackup, setAutoBackup } from '../../api/endpoints'
-import { useAuth, useReadOnly } from '../../auth/AuthGate'
-import { useData, useIsDemo } from '../../data/DataContext'
-import { useAsync } from '../../hooks/useAsync'
-import { formatBytes, formatDateTime } from '../../lib/format'
+import { createBackup, inspectBackup, restoreBackup } from '../../api/endpoints'
+import { formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
-import type { AutoBackupView, BackupPreview, BackupRestored, Destination } from '../../types/api'
+import type { BackupPreview, BackupRestored } from '../../types/api'
 import { Button } from '../ui/Button'
-import { SaveBar } from '../ui/Unsaved'
-import { BackupJobs } from './BackupJobs'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`backup::MIN_PASSPHRASE`). */
@@ -29,16 +24,6 @@ const FILE_LABELS: Record<string, string> = {
   'backup.ui.toml': t('backupSettings.automaticBackupWithItsPassphrase'),
   'backups.ui.toml': t('backupSettings.backupJobsWithTheirKey'),
 }
-
-/** Same limits as the server (`AUTO_BACKUP_MAX_DAYS`, `AUTO_BACKUP_MAX_KEEP`). */
-const EVERY: { days: number; label: string }[] = [
-  { days: 1, label: t('backupSettings.everyDay') },
-  { days: 3, label: t('backupSettings.every3Days') },
-  { days: 7, label: t('backupSettings.everyWeekAdvised') },
-  { days: 14, label: t('backupSettings.every2Weeks') },
-  { days: 30, label: t('backupSettings.every30Days') },
-]
-const MAX_KEEP = 52
 
 const STATE_LABELS: Record<BackupPreview['files'][number]['state'], { text: string; tone: string }> = {
   same: { text: t('backupSettings.same'), tone: 'text-muted' },
@@ -313,209 +298,11 @@ function RestoreBackup({ blocked }: { blocked: string | null }) {
   )
 }
 
-function AutoBackup({ blocked }: { blocked: string | null }) {
-  // Nothing is asked of the server when blocked (demo, viewers).
-  const loaded = useAsync(
-    async () => (blocked ? null : { view: await getAutoBackup(), destinations: await getDestinations() }),
-    [blocked],
-  )
-  const [view, setView] = useState<AutoBackupView | null>(null)
-  const [enabled, setEnabled] = useState(false)
-  const [destination, setDestination] = useState('')
-  const [every, setEvery] = useState(7)
-  const [keep, setKeep] = useState(4)
-  const [pass, setPass] = useState('')
-  const [again, setAgain] = useState('')
-  const [busy, setBusy] = useState<'save' | 'run' | null>(null)
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
-
-  const show = (v: AutoBackupView) => {
-    setView(v)
-    setEnabled(v.enabled)
-    setDestination(v.destination)
-    setEvery(v.every_days)
-    setKeep(v.keep)
-    setPass('')
-    setAgain('')
-  }
-  useEffect(() => {
-    if (loaded.data) show(loaded.data.view)
-  }, [loaded.data])
-
-  // The folder of a remote destination is only an outbox.
-  const destinations: Destination[] = (loaded.data?.destinations ?? []).filter((d) => d.kind === 'local' || d.kind === 'nas')
-  const everyOptions = EVERY.some((e) => e.days === every) ? EVERY : [...EVERY, { days: every, label: t('backupSettings.everyEveryDays', { every }) }]
-  const dirty = view !== null && (enabled !== view.enabled || destination !== view.destination || every !== view.every_days || keep !== view.keep || pass !== '')
-  const needsPass = enabled && !view?.has_passphrase
-  const saveReason =
-    blocked ??
-    (!view
-      ? t('common.loading')
-      : !dirty
-        ? t('backupSettings.nothingChanged')
-        : enabled && !destination
-          ? t('backupSettings.chooseWhereToWriteThe')
-          : (needsPass || pass !== '') && pass.length < MIN_PASSPHRASE
-            ? t('backupSettings.passphraseMINPASSPHRASECharactersAt', { MIN_PASSPHRASE })
-            : pass !== again
-              ? t('backupSettings.theTwoPassphrasesDiffer')
-              : !Number.isInteger(keep) || keep < 1 || keep > MAX_KEEP
-                ? t('backupSettings.backupsKept1ToMAX', { MAX_KEEP })
-                : busy
-                  ? t('backupSettings.pleaseWait')
-                  : null)
-  const runReason =
-    blocked ??
-    (!view
-      ? t('common.loading')
-      : dirty
-        ? t('backupSettings.saveTheSettingsFirst')
-        : !view.destination
-          ? t('backupSettings.chooseAndSaveWhereTo')
-          : !view.has_passphrase
-            ? t('backupSettings.saveAPassphraseFirst')
-            : busy
-              ? t('backupSettings.pleaseWait')
-              : null)
-
-  const save = async () => {
-    setBusy('save')
-    setMessage(null)
-    try {
-      show(await setAutoBackup({ enabled, destination, every_days: every, keep, ...(pass ? { passphrase: pass } : {}) }))
-      setMessage({ ok: true, text: t('backupSettings.saved') })
-    } catch (e) {
-      setMessage({ ok: false, text: describeError(e) })
-    } finally {
-      setBusy(null)
-    }
-  }
-  const run = async () => {
-    setBusy('run')
-    setMessage(null)
-    try {
-      const r = await runAutoBackup()
-      setMessage({ ok: true, text: t('backupSettings.backupWrittenFile', { file: r.file ?? '' }) })
-    } catch (e) {
-      setMessage({ ok: false, text: describeError(e) })
-    }
-    try {
-      show(await getAutoBackup())
-    } catch {
-      // The message above says enough.
-    }
-    setBusy(null)
-  }
-
+/** Sauvegarde → Restaurer → « Fichier de configuration »: the configuration alone, in a file downloaded here and sent back later. */
+export function ConfigFile({ blocked }: { blocked: string | null }) {
   return (
-    <div className="space-y-3">
-      <h3 className="text-sm font-medium">{t('backupSettings.automaticBackup')}</h3>
-      <p className="text-xs text-muted">
-        {t(
-          'backupSettings.rustNVRMakesThisEncryptedBackup',
-        )}
-      </p>
-      {loaded.error !== null && <p className="text-sm text-err">{describeError(loaded.error)}</p>}
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 accent-accent" checked={enabled} disabled={blocked !== null || !view} onChange={(e) => setEnabled(e.target.checked)} />
-        {t('backupSettings.makeAnAutomaticBackup')}
-      </label>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-sm">
-          {t('backupSettings.where')}
-          <select className={inputCls} value={destination} disabled={blocked !== null || !view} onChange={(e) => setDestination(e.target.value)}>
-            <option value="">{t('backupSettings.choose')}</option>
-            {destinations.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-                {d.available ? '' : t('backupSettings.unavailable')}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t('backupSettings.howOften')}
-          <select className={inputCls} value={every} disabled={blocked !== null || !view} onChange={(e) => setEvery(Number(e.target.value))}>
-            {everyOptions.map((o) => (
-              <option key={o.days} value={o.days}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          {t('backupSettings.backupsKept')}
-          <input type="number" min={1} max={MAX_KEEP} className={inputCls} value={keep} disabled={blocked !== null || !view} onChange={(e) => setKeep(Number(e.target.value))} />
-        </label>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm">
-          {view?.has_passphrase ? t('backupSettings.newPassphraseEmptyUnchanged') : t('backupSettings.passphrase')}
-          <input type="password" autoComplete="new-password" className={inputCls} value={pass} disabled={blocked !== null || !view} onChange={(e) => setPass(e.target.value)} />
-        </label>
-        <label className="text-sm">
-          {t('backupSettings.theSameAgain')}
-          <input type="password" autoComplete="new-password" className={inputCls} value={again} disabled={blocked !== null || !view} onChange={(e) => setAgain(e.target.value)} />
-        </label>
-      </div>
-      <SaveBar dirty={dirty}>
-        <Button variant="primary" icon={<Save className="size-4" />} disabledReason={saveReason} onClick={() => void save()}>
-          {t('common.save')}
-        </Button>
-        <Button icon={<Play className="size-4" />} disabledReason={runReason} onClick={() => void run()}>
-          {busy === 'run' ? t('backupSettings.backingUp2') : t('backupSettings.backUpNow')}
-        </Button>
-        {message && <span className={`text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</span>}
-      </SaveBar>
-      {view && view.destination && (
-        <div className="space-y-1 text-xs text-muted">
-          {view.folder && (
-            <p>
-              {t('backupSettings.folder')}
-              <code className="font-mono">{view.folder}</code>
-            </p>
-          )}
-          {view.folder_problem && <p className="text-err">{view.folder_problem}</p>}
-          {view.last?.error && (
-            <p className="text-err">
-              {t('backupSettings.failedOnAtMs', { at_ms: formatDateTime(view.last.at_ms) })}
-              {view.last.error}
-            </p>
-          )}
-          {view.next_ms !== null && <p>{t('backupSettings.nextAroundNextMs', { next_ms: formatDateTime(view.next_ms) })}</p>}
-          {view.backups.length > 0 ? (
-            <ul className="space-y-0.5">
-              {view.backups.map((b) => (
-                <li key={b.name}>
-                  <span className="font-mono">{b.name}</span> · {formatBytes(b.bytes)} · {formatDateTime(b.created_ms)}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>{t('backupSettings.noBackupInThisFolder')}</p>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** Paramètres → Sauvegarde. */
-export function BackupSettings() {
-  const demo = useIsDemo()
-  const { user } = useAuth()
-  const readOnly = useReadOnly()
-  const { capabilities } = useData()
-  const blocked = demo
-    ? t('common.notAvailableInDemoMode2')
-    : readOnly || (user && user.role !== 'admin')
-      ? t('common.administratorsOnly')
-      : null
-  return (
-    <div className="space-y-8 px-5 py-4">
-      {capabilities?.backup_jobs && <BackupJobs blocked={blocked} restore={capabilities.restore ?? false} rclone={capabilities.rclone ?? false} />}
+    <div className="space-y-6">
       <CreateBackup blocked={blocked} />
-      {!capabilities?.backup_jobs && <AutoBackup blocked={blocked} />}
       <RestoreBackup blocked={blocked} />
     </div>
   )

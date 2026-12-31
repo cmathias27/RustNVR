@@ -1,9 +1,12 @@
-import { ChevronDown, ChevronRight, Save, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Save, Wifi, X } from 'lucide-react'
 import { useState } from 'react'
 import { describeError } from '../../api/client'
-import { createBackupJob, updateBackupJob } from '../../api/endpoints'
+import { createBackupJob, testBackupJob, updateBackupJob } from '../../api/endpoints'
+import { WIZARD_STEPS, firstBlockedStep, type WizardStep } from '../../lib/backup'
 import { t } from '../../lib/i18n'
 import type { BackupCompression, BackupJob, BackupJobView, BackupRetention, BackupsView, BackupTarget } from '../../types/api'
+import { keepText, whatText, whenText } from '../backup/words'
+import { AdvancedFold } from '../ui/AdvancedFold'
 import { Button } from '../ui/Button'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
@@ -194,17 +197,34 @@ function toJob(d: Draft, taken: string[]): BackupJob {
   }
 }
 
-/** Why the draft cannot be saved (the server checks again). */
-function problem(d: Draft): string | null {
+/** Why each step of the assistant is not complete (the server checks again). */
+function stepProblems(d: Draft): Record<WizardStep, string | null> {
   const name = d.name.trim().length
-  if (name === 0 || name > NAME_MAX) return t('backupJobs.nameLength', { max: NAME_MAX })
-  if (!d.config && !d.database && !d.videos && !d.images) return t('backupJobs.chooseContents')
-  const target = targetProblem(d)
-  if (target) return target
-  if (d.videos && !d.allCameras && d.cameras.length === 0) return t('backupJobs.chooseCameras')
-  if (d.mode === 'scheduled' && d.days.length === 0) return t('backupJobs.chooseDays')
-  if (d.retention === 'days' && !(d.keepDays >= 1 && d.keepDays <= 3650)) return t('backupJobs.keepDaysRange')
-  return null
+  return {
+    what:
+      !d.config && !d.database && !d.videos && !d.images
+        ? t('backupJobs.chooseContents')
+        : d.videos && !d.allCameras && d.cameras.length === 0
+          ? t('backupJobs.chooseCameras')
+          : null,
+    where: targetProblem(d),
+    when: d.mode === 'scheduled' && d.days.length === 0 ? t('backupJobs.chooseDays') : null,
+    keep: d.retention === 'days' && !(d.keepDays >= 1 && d.keepDays <= 3650) ? t('backupJobs.keepDaysRange') : null,
+    summary: name === 0 || name > NAME_MAX ? t('backupJobs.nameLength', { max: NAME_MAX }) : null,
+  }
+}
+
+/** A choice (radio or checkbox) as a box: its name and one line saying what it does. */
+export function Choice({ type, checked, disabled = false, title, help, onChange }: { type: 'radio' | 'checkbox'; checked: boolean; disabled?: boolean; title: string; help?: string; onChange: () => void }) {
+  return (
+    <label className={`flex items-start gap-2 rounded-md border p-3 text-sm ${checked ? 'border-accent bg-accent/10' : 'border-line'} ${disabled ? 'opacity-60' : 'cursor-pointer hover:border-accent/60'}`}>
+      <input type={type} className={`${checkCls} mt-0.5 shrink-0`} checked={checked} disabled={disabled} onChange={onChange} />
+      <span className="min-w-0">
+        <span className="block font-medium">{title}</span>
+        {help && <span className="mt-0.5 block text-xs text-muted">{help}</span>}
+      </span>
+    </label>
+  )
 }
 
 /** The fields of a target. */
@@ -221,27 +241,28 @@ export function TargetFields({
 }) {
   // rclone absent: the choice stays visible, off, with why.
   const rcloneOff = !remotes.available ? t('backupJobs.rcloneAbsent') : null
+  const kinds: [TargetDraft['kind'], string, string][] = [
+    ['folder', t('backupJobs.kindFolder'), t('backupWizard.kindFolderHelp')],
+    ['rclone', t('backupJobs.kindRclone'), rcloneOff ?? t('backupWizard.kindRcloneHelp')],
+    ['s3', t('backupJobs.kindS3'), t('backupWizard.kindS3Help')],
+    ['rustnvr', t('backupJobs.kindRustnvr'), t('backupWizard.kindRustnvrHelp')],
+  ]
   return (
     <>
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 'folder'} disabled={d.legacy} onChange={() => set('kind', 'folder')} />
-            {t('backupJobs.kindFolder')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 's3'} disabled={d.legacy} onChange={() => set('kind', 's3')} />
-            {t('backupJobs.kindS3')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 'rustnvr'} disabled={d.legacy} onChange={() => set('kind', 'rustnvr')} />
-            {t('backupJobs.kindRustnvr')}
-          </label>
-          <label className={`flex items-center gap-2 ${rcloneOff && d.kind !== 'rclone' ? 'opacity-60' : ''}`} title={rcloneOff ?? undefined}>
-            <input type="radio" className={checkCls} checked={d.kind === 'rclone'} disabled={d.legacy || (!!rcloneOff && d.kind !== 'rclone')} onChange={() => set('kind', 'rclone')} />
-            {t('backupJobs.kindRclone')}
-          </label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {kinds.map(([kind, title, help]) => (
+            <Choice
+              key={kind}
+              type="radio"
+              checked={d.kind === kind}
+              disabled={d.legacy || (kind === 'rclone' && !!rcloneOff && d.kind !== 'rclone')}
+              title={title}
+              help={help}
+              onChange={() => set('kind', kind)}
+            />
+          ))}
         </div>
-        {rcloneOff && d.kind !== 'rclone' && <p className="text-xs text-muted">{rcloneOff}</p>}
+        {d.legacy && <p className="text-xs text-muted">{t('backupWizard.legacy')}</p>}
         {d.kind === 'rclone' ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">
@@ -320,7 +341,32 @@ export function TargetFields({
   )
 }
 
-/** Adds or changes a backup job. */
+/** Name of each step of the assistant. */
+const STEP_LABELS: Record<WizardStep, string> = {
+  what: t('backupJobs.what'),
+  where: t('backupJobs.where'),
+  when: t('backupJobs.when'),
+  keep: t('backupWizard.stepKeep'),
+  summary: t('backupWizard.stepSummary'),
+}
+
+/** The question each step asks. */
+const STEP_TITLES: Record<WizardStep, string> = {
+  what: t('backupWizard.whatTitle'),
+  where: t('backupWizard.whereTitle'),
+  when: t('backupWizard.whenTitle'),
+  keep: t('backupWizard.keepTitle'),
+  summary: t('backupWizard.summaryTitle'),
+}
+
+/** Where `d` writes, in a few words (a new or changed destination has no label from the server yet). */
+function whereText(d: TargetDraft): string {
+  const kind = { folder: t('backupJobs.kindFolder'), s3: t('backupJobs.kindS3'), rustnvr: t('backupJobs.kindRustnvr'), rclone: t('backupJobs.kindRclone') }[d.kind]
+  const value = d.kind === 'folder' ? d.destination : d.kind === 's3' ? d.bucket : d.kind === 'rustnvr' ? d.url : `${d.rcloneRemote}:${d.rclonePath}`
+  return value.trim() ? `${kind} · ${value.trim()}` : kind
+}
+
+/** Adds or changes a backup job, in five steps: what, where, when, how long, summary. */
 export function BackupJobEditor({
   initial,
   view,
@@ -337,14 +383,24 @@ export function BackupJobEditor({
   onSaved: (v: BackupsView) => void
 }) {
   const [d, setD] = useState<Draft>(() => toDraft(initial))
-  const [advanced, setAdvanced] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState<WizardStep>('what')
+  const [busy, setBusy] = useState<'save' | 'test' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null)
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((p) => ({ ...p, [k]: v }))
   const toggle = (list: number[] | string[], v: number | string) => (list as (number | string)[]).includes(v) ? (list as (number | string)[]).filter((x) => x !== v) : [...list, v]
 
+  const problems = stepProblems(d)
+  const blocked = firstBlockedStep(problems)
+  const index = WIZARD_STEPS.indexOf(step)
+  const last = index === WIZARD_STEPS.length - 1
+  // A new job goes step by step; a saved one may jump to any step.
+  const reachable = (i: number) => initial !== null || WIZARD_STEPS.slice(0, i).every((s) => problems[s] === null)
+  const targetChanged = initial !== null && JSON.stringify(targetOf(d)) !== JSON.stringify(targetOf(toDraft(initial)))
+  const wait = busy ? t('backupSettings.pleaseWait') : null
+
   const save = async () => {
-    setBusy(true)
+    setBusy('save')
     setError(null)
     try {
       const job = toJob(
@@ -355,216 +411,282 @@ export function BackupJobEditor({
     } catch (e) {
       setError(describeError(e))
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
-  const reason = problem(d) ?? (busy ? t('backupSettings.pleaseWait') : null)
+  const test = async () => {
+    if (!initial) return
+    setBusy('test')
+    setTested(null)
+    try {
+      setTested({ ok: true, text: t('backupJobs.testOk', { target: (await testBackupJob(initial.id)).target }) })
+    } catch (e) {
+      setTested({ ok: false, text: describeError(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+  const saveReason = (blocked ? t('backupWizard.stepProblem', { step: STEP_LABELS[blocked], problem: problems[blocked] ?? '' }) : null) ?? wait
+  const testReason = !initial ? t('backupWizard.testAfterSave') : targetChanged ? t('backupWizard.testChanged') : wait
   const dayNames = [t('backupJobs.mon'), t('backupJobs.tue'), t('backupJobs.wed'), t('backupJobs.thu'), t('backupJobs.fri'), t('backupJobs.sat'), t('backupJobs.sun')]
+  const hours = Array.from({ length: 24 }, (_, h) => (
+    <option key={h} value={h}>
+      {t('backupJobs.hour', { h })}
+    </option>
+  ))
+  const contents = { config: d.config, database: d.database, videos: d.videos, images: d.images }
+  const retention: BackupRetention = d.retention === 'days' ? { kind: 'days', days: d.keepDays } : { kind: d.retention }
 
   return (
     <div className="space-y-4 rounded-lg border border-line bg-card p-4">
-      <h4 className="text-sm font-medium">{initial ? t('backupJobs.editTitle', { name: initial.name }) : t('backupJobs.newTitle')}</h4>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm">
-          {t('backupJobs.name')}
-          <input className={inputCls} value={d.name} maxLength={NAME_MAX} placeholder={t('backupJobs.namePlaceholder')} onChange={(e) => set('name', e.target.value)} />
-        </label>
-        <label className="flex items-center gap-2 self-end pb-2 text-sm">
-          <input type="checkbox" className={checkCls} checked={d.enabled} onChange={(e) => set('enabled', e.target.checked)} />
-          {t('backupJobs.enabled')}
-        </label>
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="text-base font-medium">{initial ? t('backupJobs.editTitle', { name: initial.name }) : t('backupJobs.newTitle')}</h3>
+        <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={onCancel}>
+          {t('common.cancel')}
+        </Button>
       </div>
 
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{t('backupJobs.where')}</legend>
-        <TargetFields d={d} set={(k, v) => setD((p) => ({ ...p, [k]: v }))} destinations={view.destinations} remotes={remotes} />
-      </fieldset>
+      <ol className="flex gap-1 overflow-x-auto pb-1" aria-label={t('backupWizard.steps')}>
+        {WIZARD_STEPS.map((s, i) => {
+          const current = s === step
+          const done = problems[s] === null && (initial !== null || i < index)
+          const open = reachable(i)
+          return (
+            <li key={s} className="shrink-0">
+              <button
+                type="button"
+                aria-current={current ? 'step' : undefined}
+                disabled={!open}
+                title={open ? undefined : t('backupWizard.stepLocked')}
+                onClick={() => setStep(s)}
+                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${current ? 'border-accent bg-accent/15 text-fg' : 'border-line text-muted'} ${open ? 'hover:text-fg' : 'opacity-50'}`}
+              >
+                <span className={`flex size-4 items-center justify-center rounded-full text-[10px] ${done ? 'bg-ok text-bg' : 'bg-bg-2'}`}>{done ? <Check className="size-3" aria-hidden /> : i + 1}</span>
+                {STEP_LABELS[s]}
+              </button>
+            </li>
+          )
+        })}
+      </ol>
 
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{t('backupJobs.what')}</legend>
-        <div className="grid gap-2 text-sm sm:grid-cols-2">
-          {(
-            [
-              ['config', t('backupJobs.contentConfig')],
-              ['database', t('backupJobs.contentDatabase')],
-              ['videos', t('backupJobs.contentVideos')],
-              ['images', t('backupJobs.contentImages')],
-            ] as const
-          ).map(([k, label]) => (
-            <label key={k} className="flex items-center gap-2">
-              <input type="checkbox" className={checkCls} checked={d[k]} disabled={d.legacy} onChange={(e) => set(k, e.target.checked)} />
-              {label}
-            </label>
-          ))}
+      <h4 className="text-sm font-medium">{STEP_TITLES[step]}</h4>
+
+      {step === 'what' && (
+        <div className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(
+              [
+                ['videos', t('backupJobs.contentVideos'), t('backupWizard.videosHelp')],
+                ['images', t('backupJobs.contentImages'), t('backupWizard.imagesHelp')],
+                ['database', t('backupJobs.contentDatabase'), t('backupWizard.databaseHelp')],
+                ['config', t('backupJobs.contentConfig'), t('backupWizard.configHelp')],
+              ] as const
+            ).map(([k, title, help]) => (
+              <Choice key={k} type="checkbox" checked={d[k]} disabled={d.legacy} title={title} help={help} onChange={() => set(k, !d[k])} />
+            ))}
+          </div>
+          {d.videos && (
+            <div className="space-y-2 rounded-md border border-line p-3 text-sm">
+              <p className="text-xs text-muted">{t('backupWizard.camerasHelp')}</p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className={checkCls} checked={d.allCameras} onChange={(e) => set('allCameras', e.target.checked)} />
+                {t('backupJobs.allCameras')}
+              </label>
+              {!d.allCameras && (
+                <div className="flex flex-wrap gap-3">
+                  {cameras.map((c) => (
+                    <label key={c.id} className="flex items-center gap-1.5">
+                      <input type="checkbox" className={checkCls} checked={d.cameras.includes(c.id)} onChange={() => set('cameras', toggle(d.cameras, c.id) as string[])} />
+                      {c.name}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className={checkCls} checked={d.onlyEvents} onChange={(e) => set('onlyEvents', e.target.checked)} />
+                {t('backupJobs.onlyEvents')}
+              </label>
+              <p className="text-xs text-muted">{t('backupWizard.onlyEventsHelp')}</p>
+            </div>
+          )}
         </div>
-        {d.videos && (
-          <div className="space-y-2 rounded-md border border-line p-3 text-sm">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" className={checkCls} checked={d.allCameras} onChange={(e) => set('allCameras', e.target.checked)} />
-              {t('backupJobs.allCameras')}
-            </label>
-            {!d.allCameras && (
+      )}
+
+      {step === 'where' && (
+        <div className="space-y-3">
+          <TargetFields d={d} set={(k, v) => setD((p) => ({ ...p, [k]: v }))} destinations={view.destinations} remotes={remotes} />
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+            <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={testReason} onClick={() => void test()}>
+              {t('backupWizard.test')}
+            </Button>
+            <span className={`text-xs ${tested ? (tested.ok ? 'text-ok' : 'text-err') : 'text-muted'}`}>{tested ? tested.text : t('backupWizard.testHelp')}</span>
+          </div>
+        </div>
+      )}
+
+      {step === 'when' && (
+        <div className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Choice type="radio" checked={d.mode === 'instant'} title={t('backupJobs.instant')} help={t('backupJobs.instantHelp')} onChange={() => set('mode', 'instant')} />
+            <Choice type="radio" checked={d.mode === 'scheduled'} title={t('backupJobs.scheduled')} help={t('backupJobs.scheduledHelp')} onChange={() => set('mode', 'scheduled')} />
+          </div>
+          {d.mode === 'scheduled' && (
+            <div className="space-y-3 rounded-md border border-line p-3 text-sm">
               <div className="flex flex-wrap gap-3">
-                {cameras.map((c) => (
-                  <label key={c.id} className="flex items-center gap-1.5">
-                    <input type="checkbox" className={checkCls} checked={d.cameras.includes(c.id)} onChange={() => set('cameras', toggle(d.cameras, c.id) as string[])} />
-                    {c.name}
+                {DAYS.map((n) => (
+                  <label key={n} className="flex items-center gap-1">
+                    <input type="checkbox" className={checkCls} checked={d.days.includes(n)} onChange={() => set('days', (toggle(d.days, n) as number[]).sort())} />
+                    {dayNames[n - 1]}
                   </label>
                 ))}
               </div>
-            )}
-            <label className="flex items-center gap-2">
-              <input type="checkbox" className={checkCls} checked={d.onlyEvents} onChange={(e) => set('onlyEvents', e.target.checked)} />
-              {t('backupJobs.onlyEvents')}
-            </label>
-          </div>
-        )}
-      </fieldset>
-
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{t('backupJobs.when')}</legend>
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.mode === 'instant'} onChange={() => set('mode', 'instant')} />
-            {t('backupJobs.instant')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.mode === 'scheduled'} onChange={() => set('mode', 'scheduled')} />
-            {t('backupJobs.scheduled')}
-          </label>
-        </div>
-        <p className="text-xs text-muted">{d.mode === 'instant' ? t('backupJobs.instantHelp') : t('backupJobs.scheduledHelp')}</p>
-        {d.mode === 'scheduled' && (
-          <div className="flex flex-wrap items-end gap-3 text-sm">
-            <div className="flex flex-wrap gap-2">
-              {DAYS.map((n) => (
-                <label key={n} className="flex items-center gap-1">
-                  <input type="checkbox" className={checkCls} checked={d.days.includes(n)} onChange={() => set('days', (toggle(d.days, n) as number[]).sort())} />
-                  {dayNames[n - 1]}
+              <div className="grid grid-cols-2 gap-3 sm:max-w-sm">
+                <label>
+                  {t('backupJobs.from')}
+                  <select className={inputCls} value={d.start} onChange={(e) => set('start', Number(e.target.value))}>
+                    {hours}
+                  </select>
                 </label>
-              ))}
+                <label>
+                  {t('backupJobs.to')}
+                  <select className={inputCls} value={d.end} onChange={(e) => set('end', Number(e.target.value))}>
+                    {hours}
+                  </select>
+                </label>
+              </div>
+              <p className="text-xs text-muted">{t('backupWizard.windowHelp')}</p>
             </div>
-            <label>
-              {t('backupJobs.from')}
-              <select className={inputCls} value={d.start} onChange={(e) => set('start', Number(e.target.value))}>
-                {Array.from({ length: 24 }, (_, h) => (
-                  <option key={h} value={h}>
-                    {t('backupJobs.hour', { h })}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {t('backupJobs.to')}
-              <select className={inputCls} value={d.end} onChange={(e) => set('end', Number(e.target.value))}>
-                {Array.from({ length: 24 }, (_, h) => (
-                  <option key={h} value={h}>
-                    {t('backupJobs.hour', { h })}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
-      </fieldset>
-
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{t('backupJobs.keep')}</legend>
-        <div className="space-y-1 text-sm">
-          {(
-            [
-              ['follow', t('backupJobs.keepFollow')],
-              ['days', t('backupJobs.keepDays')],
-              ['forever', t('backupJobs.keepForever')],
-            ] as const
-          ).map(([k, label]) => (
-            <label key={k} className="flex items-center gap-2">
-              <input type="radio" className={checkCls} checked={d.retention === k} onChange={() => set('retention', k)} />
-              {label}
-            </label>
-          ))}
-        </div>
-        {d.retention === 'follow' && <p className="text-xs text-muted">{t('backupJobs.keepFollowHelp')}</p>}
-        <div className="grid gap-3 sm:grid-cols-2">
-          {d.retention === 'days' && (
-            <label className="text-sm">
-              {t('backupJobs.keepDaysCount')}
-              <input type="number" min={1} max={3650} className={inputCls} value={d.keepDays} onChange={(e) => set('keepDays', Number(e.target.value))} />
-            </label>
           )}
-          <label className="text-sm">
-            {t('backupJobs.maxSize')}
-            <input type="number" min={1} className={inputCls} value={d.maxSize} placeholder={t('backupJobs.noLimit')} onChange={(e) => set('maxSize', e.target.value)} />
-          </label>
         </div>
-      </fieldset>
+      )}
 
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">{t('backupJobs.encoding')}</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-sm">
-            {t('backupJobs.compression')}
-            <select className={inputCls} value={d.compression} onChange={(e) => set('compression', e.target.value as BackupCompression)}>
-              <option value="off">{t('backupJobs.compressionOff')}</option>
-              <option value="auto">{t('backupJobs.compressionAuto')}</option>
-              <option value="strong">{t('backupJobs.compressionStrong')}</option>
-            </select>
-            <span className="mt-1 block text-xs text-muted">{d.compression === 'strong' ? t('backupJobs.compressionStrongHelp') : t('backupJobs.compressionAutoHelp')}</span>
-          </label>
-          <label className="text-sm">
-            {t('backupJobs.maxRate')}
-            <input type="number" min={1} className={inputCls} value={d.maxKbps} placeholder={t('backupJobs.noLimit')} onChange={(e) => set('maxKbps', e.target.value)} />
-          </label>
-        </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" className={checkCls} checked={d.kind !== 'folder' || d.encrypt} disabled={d.kind !== 'folder'} onChange={(e) => set('encrypt', e.target.checked)} />
-          {t('backupJobs.encrypt')}
-        </label>
-        <p className="text-xs text-muted">{d.kind === 's3' ? t('backupJobs.encryptAlways') : d.kind === 'rclone' ? t('backupJobs.encryptRclone') : d.kind === 'rustnvr' ? t('backupJobs.encryptRustnvr') : t('backupJobs.encryptHelp')}</p>
-      </fieldset>
-
-      <div>
-        <button type="button" className="flex items-center gap-1 text-sm text-muted hover:text-fg" onClick={() => setAdvanced(!advanced)}>
-          {advanced ? <ChevronDown className="size-4" aria-hidden /> : <ChevronRight className="size-4" aria-hidden />}
-          {t('backupJobs.advanced')}
-        </button>
-        {advanced && (
-          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+      {step === 'keep' && (
+        <div className="space-y-3">
+          <div className="grid gap-2">
+            <Choice type="radio" checked={d.retention === 'follow'} title={t('backupWizard.keepFollow')} help={t('backupJobs.keepFollowHelp')} onChange={() => set('retention', 'follow')} />
+            <Choice type="radio" checked={d.retention === 'days'} title={t('backupJobs.keepDays')} help={t('backupWizard.keepDaysHelp')} onChange={() => set('retention', 'days')} />
+            <Choice type="radio" checked={d.retention === 'forever'} title={t('backupJobs.keepForever')} help={t('backupWizard.keepForeverHelp')} onChange={() => set('retention', 'forever')} />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {d.retention === 'days' && (
+              <label className="text-sm">
+                {t('backupJobs.keepDaysCount')}
+                <input type="number" min={1} max={3650} className={inputCls} value={d.keepDays} onChange={(e) => set('keepDays', Number(e.target.value))} />
+              </label>
+            )}
             <label className="text-sm">
-              {t('backupJobs.keepConfigs')}
-              <input type="number" min={1} max={365} className={inputCls} value={d.keepConfigs} onChange={(e) => set('keepConfigs', Number(e.target.value))} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.configEvery')}
-              <input type="number" min={1} max={30} className={inputCls} value={d.configEvery} placeholder={t('backupJobs.atEachChange')} onChange={(e) => set('configEvery', e.target.value)} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.keepDatabases')}
-              <input type="number" min={1} max={365} className={inputCls} value={d.keepDatabases} onChange={(e) => set('keepDatabases', Number(e.target.value))} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.databaseHours')}
-              <input type="number" min={1} max={168} className={inputCls} value={d.databaseHours} onChange={(e) => set('databaseHours', Number(e.target.value))} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.alertHours')}
-              <input type="number" min={1} max={720} className={inputCls} value={d.alertHours} onChange={(e) => set('alertHours', Number(e.target.value))} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.verifyDays')}
-              <input type="number" min={1} max={30} className={inputCls} value={d.verifyDays} onChange={(e) => set('verifyDays', Number(e.target.value))} />
+              {t('backupJobs.maxSize')}
+              <input type="number" min={1} className={inputCls} value={d.maxSize} placeholder={t('backupJobs.noLimit')} onChange={(e) => set('maxSize', e.target.value)} />
+              <span className="mt-1 block text-xs text-muted">{t('backupWizard.maxSizeHelp')}</span>
             </label>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" icon={<Save className="size-4" />} disabledReason={reason} onClick={() => void save()}>
-          {t('common.save')}
+      {step === 'summary' && (
+        <div className="space-y-4">
+          <dl className="grid gap-x-4 gap-y-1 rounded-md border border-line bg-bg-2 p-3 text-sm sm:grid-cols-[auto_1fr]">
+            {(
+              [
+                ['what', whatText(contents, d.allCameras ? null : d.cameras, d.videos && d.onlyEvents)],
+                ['where', initial && !targetChanged ? initial.target_label : whereText(d)],
+                ['when', whenText(d.mode, { days: d.days, start_hour: d.start, end_hour: d.end })],
+                ['keep', keepText(retention, optionalNumber(d.maxSize))],
+              ] as const
+            ).map(([s, text]) => (
+              <div key={s} className="contents">
+                <dt className="text-muted">{STEP_LABELS[s]}</dt>
+                <dd className="min-w-0 break-words">
+                  {text || '—'}{' '}
+                  <button type="button" className="text-xs text-accent hover:underline" onClick={() => setStep(s)}>
+                    {t('common.edit')}
+                  </button>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+              {t('backupJobs.name')}
+              <input className={inputCls} value={d.name} maxLength={NAME_MAX} placeholder={t('backupJobs.namePlaceholder')} onChange={(e) => set('name', e.target.value)} />
+              <span className="mt-1 block text-xs text-muted">{t('backupWizard.nameHelp')}</span>
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.compression')}
+              <select className={inputCls} value={d.compression} onChange={(e) => set('compression', e.target.value as BackupCompression)}>
+                <option value="off">{t('backupJobs.compressionOff')}</option>
+                <option value="auto">{t('backupJobs.compressionAuto')}</option>
+                <option value="strong">{t('backupJobs.compressionStrong')}</option>
+              </select>
+              <span className="mt-1 block text-xs text-muted">{d.compression === 'strong' ? t('backupJobs.compressionStrongHelp') : t('backupJobs.compressionAutoHelp')}</span>
+            </label>
+          </div>
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className={checkCls} checked={d.kind !== 'folder' || d.encrypt} disabled={d.kind !== 'folder'} onChange={(e) => set('encrypt', e.target.checked)} />
+              {t('backupJobs.encrypt')}
+            </label>
+            <p className="text-xs text-muted">{d.kind === 's3' ? t('backupJobs.encryptAlways') : d.kind === 'rclone' ? t('backupJobs.encryptRclone') : d.kind === 'rustnvr' ? t('backupJobs.encryptRustnvr') : t('backupJobs.encryptHelp')}</p>
+          </div>
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className={checkCls} checked={d.enabled} onChange={(e) => set('enabled', e.target.checked)} />
+              {t('backupJobs.enabled')}
+            </label>
+            <p className="text-xs text-muted">{t('backupWizard.enabledHelp')}</p>
+          </div>
+          <AdvancedFold count={7}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-sm">
+                {t('backupJobs.maxRate')}
+                <input type="number" min={1} className={inputCls} value={d.maxKbps} placeholder={t('backupJobs.noLimit')} onChange={(e) => set('maxKbps', e.target.value)} />
+                <span className="mt-1 block text-xs text-muted">{t('backupWizard.maxRateHelp')}</span>
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.alertHours')}
+                <input type="number" min={1} max={720} className={inputCls} value={d.alertHours} onChange={(e) => set('alertHours', Number(e.target.value))} />
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.verifyDays')}
+                <input type="number" min={1} max={30} className={inputCls} value={d.verifyDays} onChange={(e) => set('verifyDays', Number(e.target.value))} />
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.keepConfigs')}
+                <input type="number" min={1} max={365} className={inputCls} value={d.keepConfigs} onChange={(e) => set('keepConfigs', Number(e.target.value))} />
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.configEvery')}
+                <input type="number" min={1} max={30} className={inputCls} value={d.configEvery} placeholder={t('backupJobs.atEachChange')} onChange={(e) => set('configEvery', e.target.value)} />
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.keepDatabases')}
+                <input type="number" min={1} max={365} className={inputCls} value={d.keepDatabases} onChange={(e) => set('keepDatabases', Number(e.target.value))} />
+              </label>
+              <label className="text-sm">
+                {t('backupJobs.databaseHours')}
+                <input type="number" min={1} max={168} className={inputCls} value={d.databaseHours} onChange={(e) => set('databaseHours', Number(e.target.value))} />
+              </label>
+            </div>
+          </AdvancedFold>
+        </div>
+      )}
+
+      {problems[step] && <p className="text-xs text-warn">{problems[step]}</p>}
+      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        <Button icon={<ChevronLeft className="size-4" />} disabledReason={index === 0 ? t('backupWizard.firstStep') : null} onClick={() => setStep(WIZARD_STEPS[index - 1] ?? 'what')}>
+          {t('backupWizard.back')}
         </Button>
-        <Button icon={<X className="size-4" />} onClick={onCancel}>
-          {t('common.cancel')}
-        </Button>
+        {!last && (
+          <Button variant={initial ? 'secondary' : 'primary'} disabledReason={problems[step]} onClick={() => setStep(WIZARD_STEPS[index + 1] ?? 'summary')}>
+            {t('backupWizard.next')}
+            <ChevronRight className="size-4" aria-hidden />
+          </Button>
+        )}
+        {(last || initial) && (
+          <Button variant="primary" icon={<Save className="size-4" />} disabledReason={saveReason} onClick={() => void save()}>
+            {initial ? t('common.save') : t('backupWizard.create')}
+          </Button>
+        )}
         {error && <span className="text-sm text-err">{error}</span>}
       </div>
     </div>
