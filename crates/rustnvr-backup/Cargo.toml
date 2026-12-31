@@ -9,11 +9,18 @@ publish.workspace = true
 [dependencies]
 argon2 = "0.6.0"
 base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 ring = "0.17"
+rustix = { version = "1.1.6", features = ["fs"] }
+rustnvr-core.workspace = true
 serde.workspace = true
+tokio = { workspace = true, features = ["fs", "rt"] }
 zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -6,7 +6,13 @@
 //! compressed (rarely worth it) and encrypted in chunks.
 
 pub mod blob;
+pub mod folder;
 pub mod key;
+pub mod object;
+pub mod target;
 
 pub use blob::{BlobError, BlobWriter, Encoding, decode};
+pub use folder::FolderTarget;
 pub use key::{MasterKey, WrappedKey};
+pub use object::{ObjectTarget, S3Settings};
+pub use target::{Body, RemoteEntry, Target, TargetError, TargetErrorKind};
