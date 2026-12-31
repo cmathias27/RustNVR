@@ -6,13 +6,21 @@
 //! compressed (rarely worth it) and encrypted in chunks.
 
 pub mod blob;
+pub mod engine;
 pub mod folder;
 pub mod key;
+pub mod ledger;
 pub mod object;
+pub mod sources;
+pub mod status;
 pub mod target;
 
 pub use blob::{BlobError, BlobWriter, Encoding, decode};
+pub use engine::job::{JobHandle, JobSpec};
 pub use folder::FolderTarget;
 pub use key::{MasterKey, WrappedKey};
+pub use ledger::{Ledger, MemoryLedger};
 pub use object::{ObjectTarget, S3Settings};
+pub use sources::{CameraSource, Sources};
+pub use status::JobStatus;
 pub use target::{Body, RemoteEntry, Target, TargetError, TargetErrorKind};
