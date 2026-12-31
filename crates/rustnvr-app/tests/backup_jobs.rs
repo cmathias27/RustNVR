@@ -124,9 +124,10 @@ async fn backup_job_roundtrip() {
     );
 
     let root = dir.path().join("nas/.rustnvr-backups/maison");
+    // A file being written (`.part`) is not the backup yet.
     let video = wait_for(&root, |p| {
-        p.to_string_lossy()
-            .contains("videos/jardin/2026-12-31/20261231T101500.000Z.mp4")
+        let p = p.to_string_lossy();
+        p.contains("videos/jardin/2026-12-31/20261231T101500.000Z.mp4") && !p.ends_with(".part")
     })
     .await;
     assert!(
