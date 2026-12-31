@@ -61,8 +61,9 @@ src/
   hooks/                useAsync (annulation), useInView (chargement paresseux), useStorage…
   components/
     layout/             AppLayout, Sidebar, Topbar, Logo
-    ui/                 Button, Card, StatCard, Sparkline, Meter, StatusIndicator,
-                        Modal/ConfirmDialog, Tabs/Segmented, Popover, Loading/Empty/Error/Unavailable
+    ui/                 Button (+ buttonClass), Card/CardHeader/PageHeader/Badge, StatCard, Sparkline, Meter, StatusIndicator,
+                        Modal/ConfirmDialog, Tabs/Segmented, Popover, Field (+ INPUT), Toaster,
+                        Loading/Skeleton/Empty/Error/Unavailable
     cameras/            CameraCard/CameraGrid, CameraPlayer, CameraForm, ZoneEditor, MotionPanel (sections des réglages de détection), CameraSettings (onglet Réglages)
     events/             EventCard, EventRow
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
@@ -282,6 +283,44 @@ création ou la modification ; une tâche enregistrée peut sauter à n'importe
 quelle étape. Aucune route nouvelle : tout passe par `/backups`, `/backup`,
 `/restore`, `/rclone` et `/vault`.
 
+## Conventions des pages
+
+Mêmes briques sur chaque page, pour un aspect de produit fini :
+
+- **En-tête** : `PageHeader` (titre, une phrase de description, actions
+  principales à droite qui passent dessous sur un écran ou une fenêtre
+  étroite) ; l'icône de l'entrée du menu est ajoutée d'elle-même
+  (`NAV_ITEMS`, à partir de `sm`). Sections en `Card` + `CardHeader`, ou
+  `SettingsSection` dans les réglages.
+- **Boutons** : `Button` en quatre variantes, une seule `primary` par zone,
+  `secondary` pour les autres, `ghost` dans les barres d'outils, `danger`
+  pour supprimer ; `buttonClass(variant, size)` donne le même aspect à un
+  `<Link>` ou à un `<a download>`. Icône seule : `IconButton` (`label`
+  obligatoire, affiché au survol). Focus clavier visible partout.
+- **Champs** : `Field` (libellé au-dessus, une ligne d'aide, ou l'erreur en
+  rouge à sa place) et `INPUT` pour l'aspect ; survol, focus (cadre et halo
+  `accent`), `aria-invalid` et désactivé sont donnés à tous les champs par
+  `index.css`, quelles que soient leurs classes. Un formulaire est un
+  `<form>` dont le bouton principal est `type="submit"` (Entrée envoie).
+- **États** : `LoadingState` (le seul indicateur de chargement) ou
+  `Skeleton` (cases grises `.skeleton` à la taille de ce qui arrive, sans
+  saut) ; `EmptyState` (icône dans un cercle, une phrase, et `action` quand
+  une action remplit la liste) ; `ErrorState` toujours avec `onRetry`
+  (`reloadPage` pour l'état temps réel du serveur).
+- **Confirmations** : `ConfirmDialog` (`danger` pour une suppression), jamais
+  `window.confirm` pour une action simple (il en reste pour les questions en
+  deux temps de « Recevoir » et de la restauration de la base).
+- **Retours** : `source.store.notify(level, message)` ; `Toaster` (dans
+  `AppLayout` et le bureau, pas dans les fenêtres, qui envoient leurs
+  messages au bureau) affiche les nouveaux 5 s, trois au plus, dans un coin ;
+  la cloche les garde.
+- **Menu** : `NAV_ITEMS` porte son groupe (`NAV_GROUPS` : Surveillance,
+  Système) ; barre latérale, tiroir du téléphone, menu Applications et icônes
+  du bureau suivent le même ordre. La page active est marquée par une barre
+  en plus de la couleur.
+- Ombres : `--shadow-card` (cartes), `--shadow-pop` (fenêtres, menus,
+  messages), redéfinies en thème clair.
+
 ## Palette et visualisations
 
 Thème clair (Paramètres → Interface → Thème : Sombre, Clair ou Système, retenu
@@ -309,7 +348,8 @@ ou blanc selon ce qui se lit le mieux. Ces deux variables sont posées sur
 `<html>` par `applyAccent()`, à chaque changement de thème.
 
 Barre latérale : un rail d'icônes de 72 px (carrés de 48 px, Paramètres et
-À propos en bas), dépliable avec les libellés. Barre du haut : date et
+À propos en bas), dépliable avec les libellés et les titres des groupes
+(un trait les sépare dans le rail). Barre du haut : date et
 heure, état du NVR en pastille, CPU / RAM / GPU / vidéos en chiffres à
 chasse fixe.
 
