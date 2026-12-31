@@ -57,6 +57,20 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   chronologie, lecture, export, événements), sans direct ni notification ni
   MQTT. Testé avec deux serveurs dans le même essai ; ⚠ pas encore entre
   deux machines.
+- **Restauration** depuis l'interface, sans SSH, y compris sur une
+  installation neuve (une fois l'administrateur créé) : « Restaurer » sur une
+  tâche, ou « Ouvrir une sauvegarde… » (destination, phrase secrète ou clé
+  de secours seule). On voit les versions de configuration et de base, les
+  caméras et leurs jours de vidéos, les images ; on restaure la
+  configuration (aperçu fichier par fichier), la base (au prochain
+  démarrage, l'ancienne gardée de côté, les comptes de la sauvegarde
+  remplacent les actuels), des vidéos par caméra et jours (vers une autre
+  caméra au besoin, protégées de la rétention par défaut) et les images, en
+  tâche de fond reprenable avec progression. **Vérification** régulière de
+  chaque tâche (chaque semaine par défaut, ou « Vérifier maintenant ») :
+  quelques fichiers relus et déchiffrés en entier, la dernière
+  configuration ouverte ; un échec met la tâche en alerte. Testé sur des
+  dossiers temporaires ; ⚠ pas encore depuis S3 ni un autre RustNVR réel.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul

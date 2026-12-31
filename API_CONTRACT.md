@@ -226,7 +226,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "vault": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "restore": true, "vault": true, "ptz": true,
   "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
 
@@ -1586,7 +1586,10 @@ mêmes dossier et noms `rustnvr-config-AAAAMMJJ-HHMMSS.rnvrbak`), et
 `/backup/auto` n'en fait plus.
 
 Disposition sur la destination : `rustnvr-backup.json` (manifeste : format,
-origine, version, clé maîtresse enveloppée par la phrase),
+origine, version, clé maîtresse enveloppée par la phrase, clés précédentes,
+et depuis 2026.12.307 `passphrase` : la phrase chiffrée par la clé
+maîtresse, pour que la clé de secours seule ouvre aussi les
+configurations),
 `config/rustnvr-config-<horodatage>.rnvrbak`,
 `db/rustnvr-db-<horodatage>.sqlite[.zst][.rnvr]`,
 `videos/<caméra>/<jour>/<segment>.mp4[.zst][.rnvr]`,
@@ -1605,13 +1608,14 @@ compressé.
     "contents": { "config": true, "database": true, "videos": true, "images": true },
     "only_events": false, "mode": "instant", "retention": { "kind": "follow" },
     "compression": "auto", "encrypt": true, "keep_configs": 30, "keep_databases": 14,
-    "database_every_hours": 24, "alert_after_hours": 24,
+    "database_every_hours": 24, "alert_after_hours": 24, "verify_every_days": 7,
     "has_secret": false, "target_label": "stockage « nas »", "offsite": false,
     "status": { "running": false, "passes": 12, "last_pass_ms": 1798712100250,
       "last_success_ms": 1798712100250, "last_error": null, "pending_files": 0,
       "pending_bytes": 0, "oldest_pending_ms": null, "sent_files": 8211,
       "sent_bytes": 412000000000, "rate_bps": 2400000, "free_bytes": 1200000000000,
-      "deletes_blocked": null, "unbackable": [], "next_pass_ms": 1798712700250 },
+      "deletes_blocked": null, "unbackable": [], "next_pass_ms": 1798712700250,
+      "last_verify_ms": 1798600000000, "verify_problem": null },
     "alert": null }] }
 ```
 
@@ -1626,7 +1630,7 @@ compressé.
   `max_kbps` ; `config_every_days` (absent : à chaque changement).
   `status` : `null` pour une tâche désactivée. `alert` : pourquoi elle est
   en alerte (aucune réussite depuis `alert_after_hours`, suppressions
-  bloquées, démarrage impossible) ; aussi `GET /system` →
+  bloquées, démarrage impossible, vérification ratée) ; aussi `GET /system` →
   `backup_problems: [{ "name", "problem" }]` (bandeau et notifications de
   l'interface), MQTT `<p>/backup_problem` et `<p>/last_backup`, et un
   message aux webhooks abonnés à `backup`. `unbackable` : caméras qui n'enregistrent que vers une file
@@ -1651,6 +1655,16 @@ compressé.
 - `POST /backups/jobs/{id}/test` : écrit, liste et supprime
   `<origine>/.rustnvr-probe` → `{ "ok": true, "target": "S3 b/nvr (s3.example.net)" }`,
   400 avec la raison.
+- `POST /backups/jobs/{id}/verify` : vérification maintenant → `BackupsView`
+  (404 : tâche désactivée ou inconnue). Elle est aussi faite après un
+  passage réussi tous les `verify_every_days` jours (1 à 30, 7 par défaut) :
+  jusqu'à 5 fichiers envoyés, tirés au hasard, sont relus et décodés en
+  entier (le chiffrement prouve qu'ils sont intacts ; une vidéo commence par
+  `ftyp` et a la taille de son fichier local), et la dernière configuration
+  est ouverte avec la phrase. Résultat : `status.last_verify_ms` et
+  `status.verify_problem` (gardés au redémarrage) ; un problème met la tâche
+  en alerte (webhook `backup`, notification, Home Assistant). Destination
+  injoignable : pas de résultat, nouvel essai au passage suivant.
 - `POST /backups/recovery` `{ "passphrase" }` → `{ "origin",
   "recovery_code": "ABCD-EFGH-…" (14 groupes : la clé maîtresse et une
   somme de contrôle, base32), "targets": ["…"] }` ; 400 si la phrase est
@@ -1676,6 +1690,64 @@ Pour toutes les destinations, le manifeste gagne `cameras: [{ "id", "name"
 }]` et, avec les vidéos, `events/<caméra>/<AAAA-MM-JJ>.jsonl[.zst][.rnvr]`
 (un `DetectionEvent` JSON par ligne : aujourd'hui et hier à chaque
 passage, les jours plus anciens au passage complet s'ils manquent).
+
+### `/api/v1/restore` : restauration
+
+Administrateurs seulement (`capabilities.restore`). Une sauvegarde ouverte
+à la fois, en mémoire, oubliée après 1 h sans usage (ou `close`) ; marche
+sur une installation neuve dès que l'administrateur existe.
+
+- `POST /restore/open` `{ "job": "nas" }` (tâche de cette installation : sa
+  clé et sa phrase) ou `{ "target": <comme une tâche>, "origin"?,
+  "passphrase"? | "recovery_code"? }` (`origin` absent : la seule
+  installation sur la destination ; destination `rustnvr` : celle du code).
+  Une seule liste de la destination, gardée pour la suite :
+
+```json
+{ "origin": "maison", "rustnvr": "2026.12.307", "created_ms": 1798000000000,
+  "configs": [{ "path": "maison/config/rustnvr-config-20261231-101500.rnvrbak",
+    "at_ms": 1798712100000, "bytes": 5120 }],
+  "databases": [{ "path": "maison/db/rustnvr-db-20261231-101500.sqlite.zst.rnvr",
+    "at_ms": 1798712100000, "bytes": 1200000 }],
+  "cameras": [{ "id": "jardin", "name": "Jardin", "here": true,
+    "days": [{ "day": "2026-12-31", "files": 96, "bytes": 2100000000 }] }],
+  "images": { "thumbnails": 1200, "timelapses": 3 }, "has_passphrase": true }
+```
+
+  Configurations et bases du plus récent au plus ancien (aussi les
+  `rustnvr-config-*.rnvrbak` de l'ancienne sauvegarde automatique, à la
+  racine). Les fichiers chiffrés sont essayés avec la clé maîtresse puis
+  les clés précédentes du manifeste. 400 : phrase ou clé de secours fausse,
+  rien trouvé, destination injoignable (120 s au plus), restauration en
+  cours.
+- `POST /restore/config/inspect` `{ "path" }` → `BackupPreview` (comme
+  `/backup/inspect`) ; `POST /restore/config/apply` `{ "path", "files",
+  "motion" }` → `BackupRestored` (pris en compte au redémarrage, bandeau
+  `config_restored`). 400 sans phrase connue.
+- `POST /restore/run` `{ "database": "<path>" | null, "videos": [{ "camera",
+  "to"?, "from_day": "2026-12-01", "to_day": "2026-12-31" }], "images":
+  false, "protect": true }` → 202 `RestoreState`. Une tâche de fond, basse
+  priorité : chaque fichier est décodé dans `.part`, écrit sur le disque
+  puis renommé ; un fichier déjà présent est sauté (reprise possible) ;
+  l'erreur d'un fichier n'arrête pas les autres. Vidéos : dans la
+  destination d'enregistrement de la caméra `to` (sinon le disque local),
+  puis l'index est réconcilié ; `protect` : une période protégée par caméra
+  (note « Restaurée le … »), du premier segment à la fin de `to_day`.
+  Images : miniatures dans `<data_dir>/thumbnails/`, time-lapses dans le
+  dossier de leur destination (sinon le disque local). Base : écrite dans
+  `<data_dir>/rustnvr.db.restore` après contrôle (en-tête SQLite,
+  `PRAGMA integrity_check` sur une copie) ; au démarrage suivant elle
+  remplace `rustnvr.db` (l'ancienne gardée en
+  `rustnvr.db.before-restore-<horodatage>`, avec ses `-wal`/`-shm`), puis
+  les sessions et l'état des tâches de sauvegarde sont vidés (le premier
+  passage complet relit la destination) et les périodes protégées par les
+  restaurations sont refaites. Les comptes de la sauvegarde remplacent les
+  comptes actuels. Bandeau de redémarrage (`config_restored`).
+- `GET /restore/status` · `POST /restore/cancel` · `POST /restore/close` →
+  `{ "open": true, "origin": "maison", "progress": { "running", "cancelled",
+  "files_done", "files_total", "bytes_done", "bytes_total", "skipped",
+  "current", "errors": ["videos/…: raison"] (50 au plus), "more_errors",
+  "started_ms", "finished_ms", "database_ready" } | null }`.
 
 ### `/api/v1/vault` : recevoir les sauvegardes d'autres RustNVR
 

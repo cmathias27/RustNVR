@@ -5,6 +5,28 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.307 (fork, 2026-12-31)
+
+### Nouveautés
+- **Restauration depuis l'interface**, sans SSH, y compris sur une
+  installation neuve une fois l'administrateur créé : Paramètres →
+  Sauvegarde → « Restaurer » sur une tâche, ou « Ouvrir une sauvegarde… »
+  (dossier, S3 ou autre RustNVR, avec la phrase secrète ou la seule clé de
+  secours). On choisit une version de la configuration (aperçu fichier par
+  fichier), une copie de la base (utilisée au prochain démarrage,
+  l'ancienne gardée en `rustnvr.db.before-restore-…` ; ses comptes
+  remplacent les comptes actuels), des vidéos par caméra et par jours (vers
+  une autre caméra au besoin, protégées de la rétention par défaut) et les
+  images. Tâche de fond avec progression, annulable, qui saute les fichiers
+  déjà présents.
+- **Vérification des sauvegardes** : chaque semaine (réglable de 1 à
+  30 jours) et sur « Vérifier maintenant », quelques fichiers sont relus et
+  déchiffrés en entier et la dernière configuration ouverte ; un fichier
+  abîmé ou manquant met la tâche en alerte (bandeau, notifications,
+  webhooks, Home Assistant).
+- Le manifeste des sauvegardes garde la phrase secrète chiffrée par la clé
+  maîtresse : la clé de secours seule ouvre aussi les configurations.
+
 ## 2026.12.306 (fork, 2026-12-31)
 
 ### Nouveautés
