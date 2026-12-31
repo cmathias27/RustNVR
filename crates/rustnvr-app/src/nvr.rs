@@ -1193,6 +1193,16 @@ async fn protected_ranges(shared: &Shared) -> Protected {
     }
 }
 
+/// Tells the backups which segments of `destination` were deleted.
+fn announce_deleted(shared: &Shared, destination: &str, paths: Vec<PathBuf>) {
+    if !paths.is_empty() {
+        let _ = shared.engine.events.send(NvrEvent::SegmentsDeleted {
+            destination: destination.to_owned(),
+            paths,
+        });
+    }
+}
+
 /// Applies retention to every available destination with a policy.
 async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
     let mut wait = RETENTION_FIRST_RUN;
@@ -1233,6 +1243,7 @@ async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
                 if report.deleted > 0 {
                     info!(%camera, destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, "retention: old recordings of the camera deleted");
                 }
+                announce_deleted(&shared, &dest.id, report.removed);
                 for e in report.errors.iter().take(5) {
                     warn!(%camera, destination = %dest.id, error = %e, "retention: cannot delete");
                 }
@@ -1259,6 +1270,7 @@ async fn run_retention(shared: Arc<Shared>, cancel: CancellationToken) {
             if report.deleted > 0 {
                 info!(destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, kept_mb = report.kept_bytes / 1_000_000, "retention: old recordings deleted");
             }
+            announce_deleted(&shared, &dest.id, report.removed);
             for e in report.errors.iter().take(5) {
                 warn!(destination = %dest.id, error = %e, "retention: cannot delete");
             }
@@ -2742,6 +2754,7 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::ObjectSnapshot { .. }
                 | NvrEvent::Crossing { .. }
                 | NvrEvent::StorageState { .. }
+                | NvrEvent::SegmentsDeleted { .. }
                 | NvrEvent::Presence { .. }
                 | NvrEvent::PictureState { .. }
                 | NvrEvent::MotionSettingsChanged { .. }
@@ -2996,6 +3009,7 @@ async fn run_disk_monitor(shared: Arc<Shared>, cancel: CancellationToken) {
             .collect();
         let percent = shared.general().low_space_percent;
         let protected = protected_ranges(&shared).await;
+        let bus = shared.engine.events.clone();
         let checked = tokio::task::spawn_blocking(move || {
             let mut low = Vec::new();
             for (dest, retention) in targets {
@@ -3010,6 +3024,12 @@ async fn run_disk_monitor(shared: Arc<Shared>, cancel: CancellationToken) {
                     if disk.free_bytes < reserve {
                         let report = free_space(&dest.root, reserve - disk.free_bytes, &protected);
                         warn!(destination = %dest.id, deleted = report.deleted, freed_mb = report.freed_bytes / 1_000_000, reserve_gb = min_gb, "free space below the reserve: oldest recordings deleted");
+                        if !report.removed.is_empty() {
+                            let _ = bus.send(NvrEvent::SegmentsDeleted {
+                                destination: dest.id.clone(),
+                                paths: report.removed,
+                            });
+                        }
                         for e in report.errors.iter().take(5) {
                             warn!(destination = %dest.id, error = %e, "cannot delete");
                         }

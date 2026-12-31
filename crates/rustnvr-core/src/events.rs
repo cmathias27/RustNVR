@@ -119,6 +119,15 @@ pub enum NvrEvent {
     },
     /// A recording segment was completed and renamed into place.
     SegmentFinished(SegmentInfo),
+    /// Finished segments were deleted by the retention or the free-space
+    /// reserve of a destination (backups that follow the server delete
+    /// them too).
+    SegmentsDeleted {
+        /// Destination identifier.
+        destination: String,
+        /// The files deleted.
+        paths: Vec<PathBuf>,
+    },
     /// Cameras were added, changed or removed at run time.
     CamerasChanged,
     /// The recorder failed to write and will retry later.

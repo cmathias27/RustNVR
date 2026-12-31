@@ -1803,6 +1803,7 @@ impl Client {
             }
             NvrEvent::StreamState { .. }
             | NvrEvent::SegmentFinished(_)
+            | NvrEvent::SegmentsDeleted { .. }
             | NvrEvent::RecorderError { .. }
             | NvrEvent::PictureState { .. }
             | NvrEvent::Journey(_)
