@@ -151,7 +151,7 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   Contrôle que le partage est bien monté (sinon le disque système se
   remplirait) et repli automatique sur le disque local pendant une panne du
   NAS. Rétention par point de stockage (durée en jours, taille maximale),
-  appliquée toutes les 10 minutes. Gérés dans Paramètres → Stockage
+  appliquée toutes les 10 minutes. Gérés dans la page Stockage
   (`storage.ui.toml`) ou dans `config.toml`.
 - Relecture HLS : les segments qui se suivent sont lus sans pause (hls.js, HLS
   natif sur Safari), synchronisation de plusieurs caméras, vitesses ×1 à ×8.

@@ -167,7 +167,7 @@ export function DiscoveryDialog({ open, onClose, onChoose }: { open: boolean; on
       <div className="space-y-4">
         <p className="text-sm text-muted">{t('discoveryDialog.rustNVRLooksForONVIFCameras')}</p>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="min-w-56 flex-1 text-xs text-muted">
+          <label className="min-w-[min(14rem,100%)] flex-1 text-xs text-muted">
             {t('discoveryDialog.network')}
             <input className={`${inputCls} mt-1`} value={network} placeholder={t('discoveryDialog.automaticRustNVRs24EG')} onChange={(e) => setNetwork(e.target.value)} />
           </label>

@@ -98,7 +98,7 @@ function RecordingsTab({ camera }: { camera: Camera }) {
         <>
         <ul className="max-h-[520px] divide-y divide-line overflow-y-auto">
           {shown.map((r) => (
-            <li key={r.start_ms} className="flex items-center gap-3 px-4 py-2 text-sm">
+            <li key={r.start_ms} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
               <span className="tabular w-32 shrink-0">
                 {formatTime(r.start_ms, true)} → {formatTime(r.end_ms)}
               </span>
@@ -221,8 +221,8 @@ export function CameraDetailPage({ id }: { id: string }) {
       </div>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold">{camera.name}</h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="min-w-0 text-xl font-semibold">{camera.name}</h1>
             {demo && <Badge tone="demo">{t('common.demo')}</Badge>}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
@@ -234,7 +234,7 @@ export function CameraDetailPage({ id }: { id: string }) {
               </span>
             )}
             {!demo && <MotionStatus camera={camera} />}
-            <span className="font-mono">{camera.endpoint}</span>
+            <span className="min-w-0 font-mono break-all">{camera.endpoint}</span>
             {!demo && <SeenObjects camera={camera.id} />}
             {!demo && <RecordingBadge camera={camera} />}
             <span>{camera.recording_enabled ? `${camera.record_mode === 'motion' ? t('cameraDetail.recordingOnMotion') : t('cameraDetail.continuousRecording')} (${destinationsLabel(camera.record_destinations)})` : t('cameraDetail.recordingOff')}</span>
@@ -381,7 +381,7 @@ export function CameraDetailPage({ id }: { id: string }) {
             onCategory={setSetting}
             connection={{
               actions: (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     icon={<CopyPlus className="size-3.5" />}

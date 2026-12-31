@@ -80,7 +80,7 @@ export function RecoverySheet({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <div className="flex flex-wrap items-end gap-2">
-          <label className="min-w-56 flex-1 text-sm">
+          <label className="min-w-[min(14rem,100%)] flex-1 text-sm">
             {t('recoverySheet.passphrase')}
             <input type="password" autoComplete="current-password" className={inputCls} value={pass} onChange={(e) => setPass(e.target.value)} />
           </label>

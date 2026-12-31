@@ -428,7 +428,7 @@ mkdir -p /mnt/nas/rustnvr`}
   )
 }
 
-/** Paramètres → Stockage: destinations and retention. */
+/** Page Stockage: destinations and retention. */
 export function StorageSettings() {
   const demo = useIsDemo()
   const canManage = useCapability('retention') === true

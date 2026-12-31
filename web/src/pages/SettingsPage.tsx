@@ -10,7 +10,6 @@ import { RestreamSettings } from '../components/settings/RestreamSettings'
 import { LogsViewer } from '../components/settings/LogsViewer'
 import { MqttSettings } from '../components/settings/MqttSettings'
 import { PowerControls } from '../components/settings/PowerControls'
-import { StorageSettings } from '../components/settings/StorageSettings'
 import { UsageStats } from '../components/settings/UsageStats'
 import { UsersSettings } from '../components/settings/UsersSettings'
 import { WebhooksSettings } from '../components/settings/WebhooksSettings'
@@ -36,7 +35,6 @@ type Category =
   | 'motion'
   | 'journeys'
   | 'sounds'
-  | 'storage'
   | 'mqtt'
   | 'live'
   | 'restream'
@@ -58,13 +56,6 @@ const GROUPS: Group[] = [
       { key: 'motion', label: t('common.motionDetection'), words: t('settings.wordsMotion') },
       { key: 'journeys', label: t('settings.journeys'), words: t('settings.wordsJourneys') },
       { key: 'sounds', label: t('settings.sounds'), words: t('settings.wordsSounds') },
-    ],
-  },
-  {
-    id: 'storage',
-    title: t('settings.groupStorage'),
-    items: [
-      { key: 'storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
     ],
   },
   {
@@ -100,6 +91,7 @@ const GROUPS: Group[] = [
 
 /** Categories that became their own menu: a search still finds them. */
 const LINKS = [
+  { to: '/storage', label: t('settings.storagePoints'), words: t('settings.wordsStorage') },
   { to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') },
   { to: '/backup', label: t('settings.backup'), words: t('settings.wordsBackup') },
 ]
@@ -389,17 +381,6 @@ function Section({ category }: { category: Category }) {
           available={cap('journeys')}
         >
           <JourneySettingsForm />
-        </SettingsSection>
-      )
-    case 'storage':
-      return (
-        <SettingsSection
-          title={t('common.storage')}
-          description={t('settings.storageDestinationsLocalDiskMounted')}
-          available={cap('retention')}
-        >
-          <StorageSettings />
-          <GeneralSettingsForm section="storage" />
         </SettingsSection>
       )
     case 'mqtt':

@@ -130,13 +130,16 @@ function Routes() {
   // Paramètres → Sauvegarde too (2026.12.310).
   const oldBackup = path === '/settings' && query.get('section') === 'backup'
   const backup = path === '/backup' || oldBackup
-  // The address becomes /ai or /backup (menu, window of the desktop), in place of the old one.
+  // And Paramètres → Stockage, now part of the storage page.
+  const oldStorage = path === '/settings' && query.get('section') === 'storage'
+  // The address becomes /ai, /backup or /storage (menu, window of the desktop), in place of the old one.
   useEffect(() => {
     if (oldAi) navigate(aiTarget, { replace: true })
     else if (oldBackup) navigate('/backup', { replace: true })
-  }, [oldAi, aiTarget, oldBackup])
+    else if (oldStorage) navigate('/storage', { replace: true })
+  }, [oldAi, aiTarget, oldBackup, oldStorage])
   const detail = matchPath('/cameras/:id', path)
-  if (viewer && adminPage(ai ? '/ai' : backup ? '/backup' : path))
+  if (viewer && adminPage(ai ? '/ai' : backup ? '/backup' : oldStorage ? '/storage' : path))
     page = (
       <Card>
         <EmptyState title={t('app.pageForAdministratorsOnly')}>
@@ -154,7 +157,7 @@ function Routes() {
   else if (path === '/videos') page = <VideosPage />
   else if (path === '/timelapses') page = <TimelapsesPage />
   else if (path === '/playback') page = <PlaybackPage />
-  else if (path === '/storage') page = <StoragePage />
+  else if (path === '/storage' || oldStorage) page = <StoragePage />
   else if (ai) page = <AiPage />
   else if (backup) page = <BackupPage />
   else if (path === '/settings') page = <SettingsPage />

@@ -14,6 +14,8 @@ précautions) sont sur la page de chaque
 - Onglets **Tâches**, **Restaurer** (depuis une sauvegarde, ou « Fichier de configuration » : l'ancienne sauvegarde manuelle à télécharger, analyser et restaurer), **Destinations** (services en ligne rclone, lien vers Stockage), **Recevoir** (d'un autre RustNVR) et **Secours** (phrase secrète, feuille de secours).
 
 ### Changements
+- Les points de stockage, la rétention et le seuil d'alerte quittent les Paramètres pour la page « Stockage » : l'état d'un coup d'œil en haut, puis les points de stockage et leurs réglages, puis l'historique. `/settings?section=storage` et la recherche des Paramètres y mènent.
+- Pages lisibles sur petit écran et dans les petites fenêtres du mode Bureau (onglet Caméras en fiches).
 - L'ancien bloc « Sauvegarde automatique » de la configuration n'apparaît plus : elle est déjà une sauvegarde comme les autres. `/settings?section=backup`, le bandeau d'alerte et la recherche des Paramètres mènent à la nouvelle page. Aucun changement du moteur ni de l'API.
 
 ## 2026.12.309 (fork, 2026-12-31)

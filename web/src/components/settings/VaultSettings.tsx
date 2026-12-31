@@ -282,7 +282,7 @@ export function VaultSettings() {
         {t('vault.enabled')}
       </label>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-64 flex-1 text-sm">
+        <label className="min-w-[min(16rem,100%)] flex-1 text-sm">
           {t('vault.dir')}
           <input className={inputCls} value={dir} placeholder={view.default_dir} onChange={(e) => setDir(e.target.value)} />
         </label>

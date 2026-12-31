@@ -292,7 +292,7 @@ export function PlaybackPage() {
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-4">
-            <div className={`grid min-w-0 flex-[999_1_640px] content-start gap-2 ${selected.length > 1 ? 'grid-cols-2' : ''}`}>
+            <div className={`grid min-w-0 flex-[999_1_640px] content-start gap-2 ${selected.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : ''}`}>
               {selected.map((id) => live ? (
                 <LiveFrame key={id} camera={cameras.find((c) => c.id === id)} name={nameOf(id)} large={selected.length === 1} />
               ) : (
