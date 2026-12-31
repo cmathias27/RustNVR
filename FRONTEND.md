@@ -68,7 +68,7 @@ src/
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
     storage/            StorageCard
-    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings, BackupSettings + BackupJobs/BackupJobEditor/RecoverySheet (sauvegardes, règle 3-2-1, feuille de secours imprimée dans une fenêtre à part)
+    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings, BackupSettings + BackupJobs/BackupJobEditor/RecoverySheet (sauvegardes, règle 3-2-1, feuille de secours imprimée dans une fenêtre à part ; destination « Un autre RustNVR ») + VaultSettings (« Recevoir des sauvegardes » : origines, code montré une seule fois)
   pages/                Overview, Cameras, CameraDetail, Events, Images, Timelapses, Playback, Storage, Settings, About
 ```
 
@@ -169,6 +169,13 @@ Les segments qui se suivent sont lus en HLS (hls.js, ou HLS natif sur Safari)
 sans pause entre fichiers. **Le H.265 dépend du navigateur et du matériel** :
 quand le navigateur ne le décode pas (`decodesHevc()`), le lecteur passe aux
 copies H.264 faites par le serveur (`?transcode=h264`, fichier par fichier).
+
+**Caméras reçues** d'un autre RustNVR (`camera.received_from`) : badge
+`t('cameras.receivedFrom', { origin })` dans la liste des caméras, pas de
+direct (la page de la caméra renvoie à ses enregistrements), absentes de
+l'accueil et du mur (elles ne sont pas `enabled`) et des caméras qu'une
+tâche de sauvegarde peut copier ; chronologie, lecture, export et
+événements comme les autres.
 
 ## Mur d'écrans
 

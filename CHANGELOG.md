@@ -5,6 +5,26 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.306 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegarde vers un autre RustNVR** (une autre maison, un ami) :
+  Paramètres → Sauvegarde → « Recevoir des sauvegardes » sur le récepteur
+  (dossier, origines avec quota, garde minimale et maximale) ; chaque
+  origine reçoit un code, affiché une seule fois, à coller dans une tâche de
+  l'émetteur de type « Un autre RustNVR » (adresse en https://, ou http://
+  vers une adresse du réseau local, avec avertissement). Enregistrements,
+  images et événements arrivent tels quels ; configuration et base restent
+  chiffrées. Le code n'ouvre que son origine, jamais le reste du récepteur.
+- **Consultation des sauvegardes reçues** : les caméras d'une origine
+  montrée apparaissent dans la liste avec le badge « copie de … », avec
+  chronologie, lecture, export, miniatures et événements cherchables ; ni
+  direct, ni mur, ni accueil du direct, ni MQTT / Home Assistant, et leurs
+  événements ne déclenchent aucune notification.
+- Les sauvegardes envoient aussi le nom des caméras (manifeste) et les
+  événements de chaque jour (`events/<caméra>/<jour>.jsonl`), utiles à la
+  restauration.
+
 ## 2026.12.305 (fork, 2026-12-31)
 
 ### Nouveautés

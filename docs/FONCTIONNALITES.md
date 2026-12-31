@@ -48,6 +48,15 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   webhooks « Sauvegarde en alerte », Home Assistant : « Sauvegarde en
   alerte », « Dernière sauvegarde », bouton « Sauvegarder maintenant »). Testé sur des
   dossiers temporaires ; ⚠ S3 pas encore essayé contre un vrai prestataire.
+- Sauvegarde vers **un autre RustNVR** (une autre maison, un ami) : le
+  récepteur crée une origine (quota, garde minimale et maximale) et donne un
+  code une seule fois ; l'émetteur l'utilise comme destination « Un autre
+  RustNVR » (HTTPS, ou http vers le réseau local). Vidéos, images et
+  événements arrivent tels quels, configuration et base restent chiffrées.
+  Les caméras reçues se consultent en lecture seule (badge « copie de … »,
+  chronologie, lecture, export, événements), sans direct ni notification ni
+  MQTT. Testé avec deux serveurs dans le même essai ; ⚠ pas encore entre
+  deux machines.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul

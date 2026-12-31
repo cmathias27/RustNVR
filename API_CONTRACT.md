@@ -226,7 +226,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "vault": true, "ptz": true,
   "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
 
@@ -414,6 +414,14 @@ celui de la configuration pour les caméras qui n'y sont pas.
 `ptz` : un service ONVIF est réglé pour la caméra (`onvif` dans la
 configuration) ; l'interface propose alors le pilotage PTZ. Que la caméra
 soit vraiment motorisée ne se sait qu'en l'interrogeant (`GET …/ptz`).
+
+`received_from` : nom de l'origine pour une caméra reçue d'un autre RustNVR
+(voir `/vault`), absent ou `null` sinon. Identifiant `<origine>__<caméra>`,
+`enabled: false`, aucun flux, ni détection, ni enregistrement ici, `edit`
+`null` ; seulement chronologie, lecture, export, miniatures et événements.
+Jamais dans MQTT / Home Assistant ; ses événements ne déclenchent aucune
+notification (webhooks, MQTT, WebSocket). Les droits par caméra des comptes
+s'appliquent.
 
 ### `GET /api/v1/camera-order` · `PUT /api/v1/camera-order`
 
@@ -1653,6 +1661,79 @@ segment effacé par la rétention ou la réserve d'espace (jamais sur la seule
 absence d'un fichier), et jamais quand le stockage de la caméra est
 inaccessible ou vide. Un partage non monté n'est jamais remplacé par le
 disque local.
+
+Destination `rustnvr` (un autre RustNVR, récepteur) : `target: { "type":
+"rustnvr", "url": "https://hôte:port", "token": "rnvr1.<origine>.<secret>" }`
+(`url` en `https://`, ou `http://` vers une adresse privée : 10/8,
+172.16/12, 192.168/16, 100.64/10, 127/8, ::1, fc00::/7, `localhost`) ;
+`token` (le code de l'origine donné par le récepteur) n'est jamais rendu
+(`has_secret`), absent ou vide : gardé ; `encrypt` toujours vrai,
+`offsite` vrai. Vers un récepteur, vidéos, images et événements partent
+tels quels (le récepteur doit les lire, HTTPS les protège en route) ; la
+configuration et la base restent chiffrées par la clé maîtresse. Le chemin
+envoyé est relatif à l'origine de l'installation (`videos/…`, `config/…`).
+Pour toutes les destinations, le manifeste gagne `cameras: [{ "id", "name"
+}]` et, avec les vidéos, `events/<caméra>/<AAAA-MM-JJ>.jsonl[.zst][.rnvr]`
+(un `DetectionEvent` JSON par ligne : aujourd'hui et hier à chaque
+passage, les jours plus anciens au passage complet s'ils manquent).
+
+### `/api/v1/vault` : recevoir les sauvegardes d'autres RustNVR
+
+`capabilities.vault` (faux sans base de données). Réglages dans
+`vault.ui.toml` à côté du fichier de configuration (0600, scellé ; compris
+dans la sauvegarde de configuration). Fichiers sous
+`<dossier>/<origine>/…` (dossier par défaut `<data_dir>/received`) : ce
+que l'émetteur envoie, sauf les vidéos, rangées sous
+`videos/<origine>__<caméra>/<jour>/<fichier>`.
+
+Routes de l'émetteur, **hors de l'authentification habituelle**, contrôlées
+par `Authorization: Bearer <code>` (SHA-256 du code comparé en temps
+constant ; le code n'ouvre que son origine, jamais le reste de l'API) ;
+401 pour un mauvais code ou une origine inconnue, 404 si la réception est
+désactivée. Chemins relatifs sans `.`, `..`, `\`, ni `.part`.
+
+- `GET /vault/{origine}/list?prefix=` → `[{ "path", "bytes" }]` (chemins de
+  l'émetteur).
+- `PUT /vault/{origine}/file/{*chemin}` → 201 ; écrit en `.part`, synchronisé
+  puis renommé (un envoi interrompu ne laisse qu'un `.part`, effacé après
+  une heure) ; 64 Mo au plus par fichier (413) ; 507 si le quota de
+  l'origine serait dépassé.
+- `GET /vault/{origine}/file/{*chemin}` → le fichier ; 404 s'il manque.
+- `DELETE /vault/{origine}/file/{*chemin}` → 204 ; 202 quand le fichier a
+  moins de `min_keep_days` (date dans le nom d'un segment, sinon date du
+  fichier) : gardé et noté dans `<dossier>/<origine>/.deleted.jsonl`, puis
+  supprimé par la tâche horaire une fois assez vieux. La même tâche
+  supprime ce qui dépasse `max_keep_days`, quoi que dise l'émetteur.
+- `GET /vault/{origine}/free` → `{ "free_bytes" }` (reste du quota, borné par
+  le disque ; `null` si inconnu).
+
+Administration (administrateurs, authentification habituelle) :
+
+- `GET /vault` → `{ "enabled", "dir", "default_dir", "origins": [{ "id",
+  "name", "quota_gb", "min_keep_days", "max_keep_days", "show", "bytes",
+  "last_received_ms", "cameras": ["maison__jardin"] }] }` (jamais le code).
+- `PUT /vault` `{ "enabled", "dir"? }` (`dir` absolu, absent ou vide : par
+  défaut) → la vue.
+- `POST /vault/origins` `{ "id", "name", "quota_gb"?, "min_keep_days"?,
+  "max_keep_days"?, "show" }` → la vue avec `"origin"` et `"code":
+  "rnvr1.<origine>.<32 octets base64url>"`, **donné cette seule fois**
+  (`Cache-Control: no-store`). `id` : `[a-z0-9-]` (pas de `_`), pas
+  `origins`, unique.
+- `PUT /vault/origins/{id}` (mêmes champs, `id` ignoré) → la vue.
+- `POST /vault/origins/{id}/code` → `{ "origin", "code" }` : un nouveau
+  code, l'ancien ne fonctionne plus.
+- `DELETE /vault/origins/{id}?files=true|false` → la vue ; avec
+  `files=true`, ses fichiers et ses événements reçus sont supprimés.
+
+Consultation (`show`) : chaque origine montrée devient une destination
+cachée `vault-<origine>` (jamais dans `/storage`, ni les réglages de
+stockage, ni la rétention de l'enregistreur ; indexée à chaque segment reçu
+et à la réconciliation) et ses caméras des caméras reçues
+(`received_from`, voir `/cameras`). À chaque `events/…jsonl` reçu, les
+événements de ce jour de la caméra reçue sont remplacés en base (vignette :
+le fichier reçu `images/thumbnails/<caméra>/<id>.jpg`, jamais effacé avec
+l'événement), sans rien publier. Une suppression manuelle d'un
+enregistrement reçu (`DELETE /recordings/vault-…`) répond 404.
 
 ### `GET /api/v1/backup/auto` · `PUT /api/v1/backup/auto` · `POST /api/v1/backup/auto/run`
 
