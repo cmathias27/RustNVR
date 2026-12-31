@@ -112,7 +112,8 @@ pub fn received_camera_id(origin: &str, camera: &str) -> Option<String> {
         || camera.contains("__")
         || camera.contains('/')
         || camera.contains('\\')
-        || camera == "." || camera == ".."
+        || camera == "."
+        || camera == ".."
         || !camera
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
