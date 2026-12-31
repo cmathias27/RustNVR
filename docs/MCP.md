@@ -9,7 +9,7 @@ et l'[ADR 0002](adr/0002-mcp.md)).
 Objectif : un assistant IA (Claude Desktop, Claude Code, Home Assistant,
 n8n…) consulte et pilote RustNVR — caméras, événements, images,
 enregistrements, réglages — avec les mêmes droits que le compte de son jeton
-d'API, réglé depuis **Paramètres → Intelligence artificielle → onglet MCP**.
+d'API, réglé depuis le **menu IA → onglet MCP**.
 
 ## Choix retenus
 

@@ -5,6 +5,18 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.309 (fork, 2026-12-31)
+
+### Nouveautés
+- **Centre de contrôle** : Vue d'ensemble, Mur d'écrans et Lecture réunis dans une seule entrée du menu, avec deux onglets « Direct » et « Lecture ». Toutes les caméras en direct (flux secondaires, rien n'est décodé sur le serveur), chacune avec son bouton son (coupé au départ, plusieurs caméras écoutables à la fois) et une loupe de zoom numérique (molette, pincement, glisser, double clic).
+- **Caméra en grand** : un clic sur une vignette l'ouvre en grand, en direct, dans le centre de contrôle : zoom jusqu'à ×8, flux secondaire ou HD, son, « Parler », PTZ et préréglages, messages du haut-parleur, ses événements des dernières 24 h et sa frise (un clic ouvre la lecture à cet instant), ← → pour passer à la caméra voisine, Échap pour revenir à la grille.
+- **Menu « IA »** : la reconnaissance d'objets et le serveur MCP quittent les Paramètres pour leur propre page (administrateurs).
+- **Onglet Caméras** : un aperçu en direct de chaque caméra (flux secondaire, sinon une image rafraîchie), qui ouvre sa page.
+
+### Changements
+- Le mur d'écrans n'est plus dans le menu : bouton « Mur plein écran » du centre de contrôle. Les adresses ne changent pas (`/`, `/mur`, `/playback`, liens Home Assistant) ; `/settings?section=ai` mène à la page IA.
+- Barre du téléphone : Direct, Lecture, Événements, Plus. Mode « Bureau » : Direct et Lecture partagent une fenêtre.
+
 ## 2026.12.304 (fork, 2026-12-30)
 
 ### Nouveautés
