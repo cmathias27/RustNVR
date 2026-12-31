@@ -1,0 +1,1289 @@
+//! The backup jobs of Paramètres → Sauvegarde: the engine of
+//! `rustnvr-backup` given the recordings, pictures, database and
+//! configuration of this NVR, and its events.
+//!
+//! The settings, passphrase and master key included, are in
+//! [`MANAGED_BACKUP_JOBS_FILE`] next to the configuration file (owner only,
+//! sealed with the program key when there is one); they are part of the
+//! configuration backups.
+
+use super::Shared;
+use super::autobackup::FOLDER;
+use super::backups;
+use crate::backup::{MIN_PASSPHRASE, write_private_bytes};
+use rustnvr_api::ControlError;
+use rustnvr_backup::{
+    CameraSource, FolderTarget, JobHandle, JobSpec, JobStatus, Ledger, MasterKey, ObjectTarget,
+    S3Settings, Sources, Target,
+};
+use rustnvr_core::config::{
+    AutoBackupConfig, BackupContents, BackupJob, BackupJobsConfig, BackupMode, BackupRetention,
+    BackupTargetConfig, Compression, MANAGED_BACKUP_FILE, MANAGED_BACKUP_JOBS_FILE,
+};
+use rustnvr_core::{NvrEvent, Secret};
+use rustnvr_recorder::Destination;
+use rustnvr_storage::Database;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+/// Identifier of the job taken over from the automatic backup.
+const LEGACY_ID: &str = "config-auto";
+/// How often the alerts are checked.
+const ALERT_CHECK: Duration = Duration::from_secs(60);
+/// Longest wait for a share to say whether it can be read.
+const SHARE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A job started, or why it could not be.
+struct Running {
+    name: String,
+    handle: Option<JobHandle>,
+    cancel: CancellationToken,
+    started: Instant,
+    /// Why it cannot start (target unknown…).
+    failed: Option<String>,
+    /// The alert last published (`None`: fine).
+    alert: Option<String>,
+}
+
+/// Settings and running jobs.
+pub(super) struct BackupJobs {
+    settings: std::sync::Mutex<BackupJobsConfig>,
+    running: std::sync::Mutex<HashMap<String, Running>>,
+    /// Settings changed: the jobs restart.
+    wake: tokio::sync::Notify,
+}
+
+fn settings_file(config_file: &Path) -> PathBuf {
+    config_file.with_file_name(MANAGED_BACKUP_JOBS_FILE)
+}
+
+fn read_settings(path: &Path) -> Option<BackupJobsConfig> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = match rustnvr_core::sealed::open_text(&text, rustnvr_core::sealed::current()) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "backups: settings unreadable, off");
+            return None;
+        }
+    };
+    match toml::from_str::<BackupJobsConfig>(&text) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "backups: settings unreadable, off");
+            None
+        }
+    }
+}
+
+/// Writes the settings (sealed, owner only). Blocking.
+fn write_settings(path: &Path, settings: &BackupJobsConfig) -> Result<(), String> {
+    let body = toml::to_string(settings).map_err(|e| e.to_string())?;
+    let body = rustnvr_core::sealed::seal_current(body)?;
+    let text = format!(
+        "# Sauvegardes choisies dans l'interface web de RustNVR (fichier géré\n\
+         # automatiquement, à garder privé : il contient la phrase secrète et la\n\
+         # clé des sauvegardes).\n\n{body}"
+    );
+    write_private_bytes(path, text.as_bytes())
+        .map_err(|e| format!("{MANAGED_BACKUP_JOBS_FILE} : {e}"))
+}
+
+/// The job doing what the automatic backup of the configuration did.
+fn legacy_job(auto: &AutoBackupConfig) -> BackupJob {
+    BackupJob {
+        id: LEGACY_ID.to_owned(),
+        name: "Configuration (automatique)".to_owned(),
+        enabled: true,
+        target: BackupTargetConfig::Folder {
+            destination: auto.destination.clone(),
+        },
+        contents: BackupContents {
+            config: true,
+            database: false,
+            videos: false,
+            images: false,
+        },
+        cameras: None,
+        only_events: false,
+        mode: BackupMode::Instant,
+        schedule: None,
+        retention: BackupRetention::Forever,
+        max_size_gb: None,
+        compression: Compression::Off,
+        // The configuration is sealed by the passphrase already.
+        encrypt: false,
+        max_kbps: None,
+        keep_configs: auto.keep.max(1),
+        config_every_days: Some(auto.every_days.clamp(1, 30)),
+        keep_databases: 14,
+        database_every_hours: 24,
+        alert_after_hours: (auto.every_days.clamp(1, 30) * 24 + 24).min(720),
+        legacy: true,
+    }
+}
+
+/// When there are no backup jobs yet and the automatic backup of the
+/// configuration is on: a job takes it over (same folder, same names), and
+/// the automatic backup is switched off. Blocking.
+fn migrate_legacy(config_file: &Path) -> Option<BackupJobsConfig> {
+    let jobs_file = settings_file(config_file);
+    if jobs_file.exists() {
+        return None;
+    }
+    let auto_file = config_file.with_file_name(MANAGED_BACKUP_FILE);
+    let text = std::fs::read_to_string(&auto_file).ok()?;
+    let text = rustnvr_core::sealed::open_text(&text, rustnvr_core::sealed::current()).ok()?;
+    let mut auto: AutoBackupConfig = toml::from_str(&text).ok()?;
+    if !auto.enabled || auto.destination.is_empty() {
+        return None;
+    }
+    let settings = BackupJobsConfig {
+        passphrase: auto.passphrase.clone(),
+        jobs: vec![legacy_job(&auto)],
+        ..BackupJobsConfig::default()
+    };
+    if let Err(e) = write_settings(&jobs_file, &settings) {
+        warn!(error = %e, "backups: automatic backup not taken over");
+        return None;
+    }
+    auto.enabled = false;
+    let body = toml::to_string(&auto).ok()?;
+    let body = rustnvr_core::sealed::seal_current(body).ok()?;
+    let text = format!(
+        "# Sauvegardes automatiques choisies dans l'interface web de RustNVR (fichier\n\
+         # géré automatiquement, à garder privé : il contient la phrase secrète).\n\
+         # Reprises par les sauvegardes (backups.ui.toml).\n\n{body}"
+    );
+    if let Err(e) = write_private_bytes(&auto_file, text.as_bytes()) {
+        warn!(error = %e, "backups: automatic backup still on");
+    }
+    info!("automatic backup of the configuration taken over by a backup job");
+    Some(settings)
+}
+
+/// For each camera, the first destination that keeps its segments (not an
+/// S3/SFTP outbox); the cameras without one cannot be backed up.
+fn pick_sources(
+    cameras: &[(String, Vec<String>)],
+    is_outbox: impl Fn(&str) -> bool,
+) -> (Vec<(String, String)>, Vec<String>) {
+    let mut picked = Vec::new();
+    let mut unbackable = Vec::new();
+    for (camera, destinations) in cameras {
+        match destinations.iter().find(|d| !is_outbox(d)) {
+            Some(d) => picked.push((camera.clone(), d.clone())),
+            None => unbackable.push(camera.clone()),
+        }
+    }
+    (picked, unbackable)
+}
+
+impl BackupJobs {
+    /// With the settings next to `config_file` (taking the automatic
+    /// backup over when needed).
+    pub(super) fn load(config_file: Option<&Path>) -> Self {
+        let settings = config_file
+            .and_then(|f| migrate_legacy(f).or_else(|| read_settings(&settings_file(f))))
+            .unwrap_or_default();
+        Self {
+            settings: std::sync::Mutex::new(settings),
+            running: std::sync::Mutex::new(HashMap::new()),
+            wake: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// The settings in effect.
+    pub(super) fn settings(&self) -> BackupJobsConfig {
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// A job took the automatic backup of the configuration over.
+    pub(super) fn has_legacy(&self) -> bool {
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .iter()
+            .any(|j| j.legacy && j.enabled)
+    }
+
+    /// The state of each job, by identifier, and why it is in alert.
+    pub(super) fn statuses(&self) -> HashMap<String, (JobStatus, Option<String>)> {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, r)| {
+                let mut status = r
+                    .handle
+                    .as_ref()
+                    .map(|h| h.status().borrow().clone())
+                    .unwrap_or_default();
+                if let Some(f) = &r.failed {
+                    status.last_error = Some(f.clone());
+                }
+                (id.clone(), (status, r.alert.clone()))
+            })
+            .collect()
+    }
+
+    /// Whether a job is in alert.
+    pub(super) fn problem(&self) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|r| r.alert.is_some())
+    }
+
+    fn with_handle(&self, id: &str, f: impl FnOnce(&JobHandle)) -> Result<(), ControlError> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = running
+            .get(id)
+            .and_then(|r| r.handle.as_ref())
+            .ok_or_else(|| {
+                ControlError::NotFound(format!("aucune sauvegarde « {id} » en marche"))
+            })?;
+        f(handle);
+        Ok(())
+    }
+
+    fn stop_all(&self) {
+        for (_, r) in self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+        {
+            r.cancel.cancel();
+        }
+    }
+}
+
+/// What a job sent, in the database.
+struct DbLedger {
+    db: Database,
+    job: String,
+}
+
+fn db_error(e: rustnvr_storage::DbError) -> String {
+    format!("base : {e}")
+}
+
+impl Ledger for DbLedger {
+    fn mark_sent(
+        &self,
+        path: &str,
+        bytes: u64,
+        start_ms: Option<i64>,
+        sent_ms: i64,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        let path = path.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_mark_sent(&self.job, &path, bytes, start_ms, sent_ms)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn sent_under(
+        &self,
+        prefix: &str,
+    ) -> futures::future::BoxFuture<'_, Result<HashMap<String, u64>, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sent_under(&self.job, &prefix)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn sent_before(
+        &self,
+        prefix: &str,
+        before_ms: i64,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sent_before(&self.job, &prefix, before_ms)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn sent_oldest(
+        &self,
+        prefix: &str,
+        limit: u32,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<(String, u64)>, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sent_oldest(&self.job, &prefix, limit)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn sent_since(
+        &self,
+        prefix: &str,
+        since_ms: i64,
+    ) -> futures::future::BoxFuture<'_, Result<u64, String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_sent_since(&self.job, &prefix, since_ms)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn totals(&self, prefix: &str) -> futures::future::BoxFuture<'_, Result<(u64, u64), String>> {
+        let prefix = prefix.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_totals(&self.job, &prefix)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn add_deletes(
+        &self,
+        paths: &[String],
+        since_ms: i64,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        let paths = paths.to_vec();
+        Box::pin(async move {
+            self.db
+                .backup_add_deletes(&self.job, &paths, since_ms)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn pending_deletes(
+        &self,
+        limit: u32,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            self.db
+                .backup_pending_deletes(&self.job, limit)
+                .await
+                .map_err(db_error)
+        })
+    }
+
+    fn deleted(&self, path: &str) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        let path = path.to_owned();
+        Box::pin(async move {
+            self.db
+                .backup_deleted(&self.job, &path)
+                .await
+                .map_err(db_error)
+        })
+    }
+}
+
+/// This NVR, for the jobs.
+struct AppSources {
+    shared: Weak<Shared>,
+    scratch: PathBuf,
+}
+
+/// Why `dest` cannot be read, waiting at most [`SHARE_TIMEOUT`].
+async fn read_problem(dest: Destination) -> Option<String> {
+    match tokio::time::timeout(
+        SHARE_TIMEOUT,
+        tokio::task::spawn_blocking(move || dest.unavailable_reason()),
+    )
+    .await
+    {
+        Ok(Ok(problem)) => problem,
+        Ok(Err(_)) => Some("vérification interrompue".to_owned()),
+        Err(_) => Some(format!(
+            "pas de réponse du stockage en {} s",
+            SHARE_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+impl AppSources {
+    /// Sources and cameras that cannot be backed up.
+    async fn pick(&self) -> (Vec<(String, Destination)>, Vec<String>) {
+        let Some(shared) = self.shared.upgrade() else {
+            return (Vec::new(), Vec::new());
+        };
+        let state = shared.state.lock().await;
+        let cameras: Vec<(String, Vec<String>)> = state
+            .configs
+            .iter()
+            .filter(|c| c.record.enabled)
+            .map(|c| (c.id.to_string(), c.record.destinations.clone()))
+            .collect();
+        let outboxes: HashSet<&str> = state
+            .storage
+            .destinations
+            .iter()
+            .filter(|d| d.remote.is_some())
+            .map(|d| d.id.as_str())
+            .collect();
+        let (picked, unbackable) = pick_sources(&cameras, |d| outboxes.contains(d));
+        let picked = picked
+            .into_iter()
+            .filter_map(|(c, d)| Some((c, state.storage.destination(&d)?)))
+            .collect();
+        (picked, unbackable)
+    }
+}
+
+impl Sources for AppSources {
+    fn cameras(&self) -> futures::future::BoxFuture<'_, Vec<CameraSource>> {
+        Box::pin(async move {
+            let (picked, _) = self.pick().await;
+            let mut problems: HashMap<String, Option<String>> = HashMap::new();
+            let mut out = Vec::new();
+            for (camera, dest) in picked {
+                let problem = match problems.get(&dest.id) {
+                    Some(p) => p.clone(),
+                    None => {
+                        let p = read_problem(dest.clone()).await;
+                        problems.insert(dest.id.clone(), p.clone());
+                        p
+                    }
+                };
+                out.push(CameraSource {
+                    camera,
+                    destination: dest.id.clone(),
+                    root: dest.root.clone(),
+                    problem,
+                });
+            }
+            out
+        })
+    }
+
+    fn unbackable(&self) -> futures::future::BoxFuture<'_, Vec<String>> {
+        Box::pin(async move { self.pick().await.1 })
+    }
+
+    fn config_digest(&self) -> futures::future::BoxFuture<'_, Result<[u8; 32], String>> {
+        Box::pin(async move {
+            let shared = self.shared.upgrade().ok_or("arrêt en cours")?;
+            backups::digest(&shared).await.map_err(|e| e.to_string())
+        })
+    }
+
+    fn config_backup(&self) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let shared = self.shared.upgrade().ok_or("arrêt en cours")?;
+            let passphrase = shared
+                .backup_jobs
+                .settings()
+                .passphrase
+                .ok_or("pas de phrase secrète enregistrée")?;
+            backups::make(&shared, passphrase)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn database_snapshot(&self, to: PathBuf) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let shared = self.shared.upgrade().ok_or("arrêt en cours")?;
+            let db = shared.database.as_ref().ok_or("pas de base de données")?;
+            db.snapshot_to(&to).await.map_err(db_error)
+        })
+    }
+
+    fn image_roots(&self) -> Vec<(String, PathBuf)> {
+        let Some(shared) = self.shared.upgrade() else {
+            return Vec::new();
+        };
+        let mut roots = vec![("thumbnails".to_owned(), shared.data_dir.join("thumbnails"))];
+        for (id, root) in super::timelapse::roots(&shared) {
+            roots.push((
+                format!("timelapses-{id}"),
+                root.join(rustnvr_api::timelapse::DIR),
+            ));
+        }
+        roots
+    }
+
+    fn events_overlap(
+        &self,
+        camera: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> futures::future::BoxFuture<'_, bool> {
+        let camera = camera.to_owned();
+        Box::pin(async move {
+            let Some(shared) = self.shared.upgrade() else {
+                return true;
+            };
+            let (Some(db), Ok(id)) = (&shared.database, rustnvr_core::CameraId::new(camera)) else {
+                // Without a database, every segment is kept.
+                return true;
+            };
+            let filter = rustnvr_storage::EventFilter {
+                camera: Some(id),
+                from_ms: start_ms,
+                to_ms: end_ms.max(start_ms + 1),
+                limit: 1,
+                ..Default::default()
+            };
+            db.events(&filter).await.map_or(true, |e| !e.is_empty())
+        })
+    }
+
+    fn scratch_dir(&self) -> PathBuf {
+        self.scratch.clone()
+    }
+}
+
+/// Where `job` writes.
+async fn target_of(shared: &Shared, job: &BackupJob) -> Result<Arc<dyn Target>, String> {
+    match &job.target {
+        BackupTargetConfig::Folder { destination } => {
+            let state = shared.state.lock().await;
+            if state
+                .storage
+                .destinations
+                .iter()
+                .any(|d| &d.id == destination && d.remote.is_some())
+            {
+                return Err(
+                    "destination distante (S3, SFTP) : son dossier n'est qu'une file d'envoi, choisissez un disque ou un partage"
+                        .to_owned(),
+                );
+            }
+            let dest = state
+                .storage
+                .destination(destination)
+                .ok_or_else(|| format!("aucun stockage « {destination} »"))?;
+            let root = dest.root.join(FOLDER);
+            let check = Arc::new(move || dest.unavailable_reason());
+            Ok(Arc::new(FolderTarget::new(root, check)))
+        }
+        BackupTargetConfig::S3(s) => {
+            let settings = S3Settings {
+                endpoint: s.endpoint.clone(),
+                region: s.region.clone(),
+                bucket: s.bucket.clone(),
+                prefix: s.prefix.clone(),
+                access_key_id: s.access_key_id.clone(),
+                secret_access_key: s
+                    .secret_access_key
+                    .clone()
+                    .unwrap_or_else(|| Secret::new("")),
+            };
+            Ok(Arc::new(
+                ObjectTarget::s3(&settings).map_err(|e| e.message)?,
+            ))
+        }
+    }
+}
+
+/// (Re)starts the enabled jobs.
+async fn start_jobs(shared: &Arc<Shared>, cancel: &CancellationToken) {
+    shared.backup_jobs.stop_all();
+    let settings = shared.backup_jobs.settings();
+    let key = settings
+        .master_key
+        .as_deref()
+        .and_then(|k| MasterKey::from_text(k).ok());
+    let scratch = shared.data_dir.join("backup-tmp");
+    let mut running = HashMap::new();
+    for job in settings.jobs.iter().filter(|j| j.enabled) {
+        let job_cancel = cancel.child_token();
+        let mut entry = Running {
+            name: job.name.clone(),
+            handle: None,
+            cancel: job_cancel.clone(),
+            started: Instant::now(),
+            failed: None,
+            alert: None,
+        };
+        let Some(db) = shared.database.clone() else {
+            entry.failed = Some("pas de base de données".to_owned());
+            running.insert(job.id.clone(), entry);
+            continue;
+        };
+        match target_of(shared, job).await {
+            Ok(target) => {
+                let spec = JobSpec {
+                    id: job.id.clone(),
+                    origin: settings.origin.clone(),
+                    config: job.clone(),
+                    key: key.clone(),
+                    passphrase: settings.passphrase.clone(),
+                };
+                let ledger = Arc::new(DbLedger {
+                    db,
+                    job: job.id.clone(),
+                });
+                let sources = Arc::new(AppSources {
+                    shared: Arc::downgrade(shared),
+                    scratch: scratch.clone(),
+                });
+                match JobHandle::spawn(spec, target, ledger, sources, job_cancel) {
+                    Ok(h) => entry.handle = Some(h),
+                    Err(e) => entry.failed = Some(format!("démarrage impossible : {e}")),
+                }
+            }
+            Err(e) => entry.failed = Some(e),
+        }
+        if let Some(f) = &entry.failed {
+            warn!(job = %job.id, error = %f, "backup job not started");
+        }
+        running.insert(job.id.clone(), entry);
+    }
+    if !running.is_empty() {
+        info!(jobs = running.len(), "backup jobs started");
+    }
+    *shared
+        .backup_jobs
+        .running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = running;
+}
+
+/// Why a job is in alert now.
+fn alert_of(r: &Running, job: Option<&BackupJob>) -> Option<String> {
+    if let Some(f) = &r.failed {
+        return Some(f.clone());
+    }
+    let status = r.handle.as_ref()?.status().borrow().clone();
+    if let Some(b) = status.deletes_blocked {
+        return Some(b);
+    }
+    let hours = i64::from(job.map_or(24, |j| j.alert_after_hours));
+    let window_ms = hours * 3_600_000;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let stale = match status.last_success_ms {
+        Some(t) => now - t > window_ms,
+        None => r.started.elapsed() > Duration::from_millis(u64::try_from(window_ms).unwrap_or(0)),
+    };
+    stale.then(|| {
+        let why = status
+            .last_error
+            .map(|e| format!(" ({e})"))
+            .unwrap_or_default();
+        format!("aucune sauvegarde réussie depuis {hours} h{why}")
+    })
+}
+
+/// Publishes the alerts that changed.
+fn check_alerts(shared: &Shared) {
+    let jobs = shared.backup_jobs.settings().jobs;
+    let mut changed = Vec::new();
+    {
+        let mut running = shared
+            .backup_jobs
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (id, r) in running.iter_mut() {
+            let alert = alert_of(r, jobs.iter().find(|j| &j.id == id));
+            if alert != r.alert {
+                r.alert.clone_from(&alert);
+                changed.push((id.clone(), r.name.clone(), alert));
+            }
+        }
+    }
+    if let Some(api) = shared.api.get() {
+        api.set_backup_problem(shared.backup_jobs.problem());
+    }
+    for (job, name, problem) in changed {
+        match &problem {
+            Some(p) => warn!(%job, problem = %p, "backup in alert"),
+            None => info!(%job, "backup back to normal"),
+        }
+        let _ = shared
+            .engine
+            .events
+            .send(NvrEvent::BackupState { job, name, problem });
+    }
+}
+
+/// Runs the jobs: restarts them when the settings change, gives them the
+/// finished and deleted segments, checks the alerts.
+pub(super) async fn run(shared: Arc<Shared>, cancel: CancellationToken) {
+    let mut events = shared.engine.events.subscribe();
+    loop {
+        start_jobs(&shared, &cancel).await;
+        let mut tick = tokio::time::interval(ALERT_CHECK);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    shared.backup_jobs.stop_all();
+                    return;
+                }
+                () = shared.backup_jobs.wake.notified() => break,
+                _ = tick.tick() => check_alerts(&shared),
+                e = events.recv() => match e {
+                    Ok(NvrEvent::SegmentFinished(info)) => {
+                        let running = shared.backup_jobs.running.lock().unwrap_or_else(|e| e.into_inner());
+                        for h in running.values().filter_map(|r| r.handle.as_ref()) {
+                            h.offer_segment(info.camera.as_str(), info.path.clone());
+                        }
+                    }
+                    Ok(NvrEvent::SegmentsDeleted { destination, paths }) => {
+                        let running = shared.backup_jobs.running.lock().unwrap_or_else(|e| e.into_inner());
+                        for h in running.values().filter_map(|r| r.handle.as_ref()) {
+                            h.retention_deleted(&destination, paths.clone());
+                        }
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+            }
+        }
+    }
+}
+
+fn config_file(shared: &Shared) -> Result<PathBuf, ControlError> {
+    shared.config_file.clone().ok_or_else(|| {
+        ControlError::Internal("la configuration ne vient pas d'un fichier".to_owned())
+    })
+}
+
+/// Checks and stores new settings, then restarts the jobs.
+async fn store(shared: &Shared, settings: BackupJobsConfig) -> Result<(), ControlError> {
+    let mut problems = settings.problems(MIN_PASSPHRASE);
+    for job in &settings.jobs {
+        if let BackupTargetConfig::Folder { destination } = &job.target
+            && !destination.is_empty()
+        {
+            let state = shared.state.lock().await;
+            let known = state.storage.destination(destination).is_some();
+            let outbox = state
+                .storage
+                .destinations
+                .iter()
+                .any(|d| &d.id == destination && d.remote.is_some());
+            drop(state);
+            if !known {
+                problems.push(format!(
+                    "sauvegarde « {} » : aucun stockage « {destination} »",
+                    job.name
+                ));
+            } else if outbox {
+                problems.push(format!(
+                    "sauvegarde « {} » : « {destination} » n'est qu'une file d'envoi (S3, SFTP), choisissez un disque ou un partage",
+                    job.name
+                ));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(ControlError::Invalid(problems.join("; ")));
+    }
+    let path = settings_file(&config_file(shared)?);
+    let to_write = settings.clone();
+    tokio::task::spawn_blocking(move || write_settings(&path, &to_write))
+        .await
+        .map_err(|_| ControlError::Internal("enregistrement interrompu".to_owned()))?
+        .map_err(ControlError::Internal)?;
+    info!(
+        jobs = settings.jobs.len(),
+        enabled = settings.jobs.iter().filter(|j| j.enabled).count(),
+        "backup settings changed"
+    );
+    *shared
+        .backup_jobs
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = settings;
+    shared.backup_jobs.wake.notify_one();
+    Ok(())
+}
+
+/// Stores the name of the installation and the passphrase (kept when
+/// `passphrase` is `None` or empty); the master key is made the first
+/// time.
+pub(super) async fn set_settings(
+    shared: &Shared,
+    origin: String,
+    passphrase: Option<String>,
+) -> Result<(), ControlError> {
+    let mut settings = shared.backup_jobs.settings();
+    settings.origin = origin.trim().to_owned();
+    if let Some(p) = passphrase.filter(|p| !p.is_empty()) {
+        if p.chars().count() < MIN_PASSPHRASE {
+            return Err(ControlError::Invalid(format!(
+                "phrase secrète : {MIN_PASSPHRASE} caractères au moins"
+            )));
+        }
+        settings.passphrase = Some(p);
+    }
+    if settings.master_key.is_none() && settings.passphrase.is_some() {
+        let key = MasterKey::generate().map_err(|e| ControlError::Internal(e.to_string()))?;
+        settings.master_key = Some(key.to_text());
+    }
+    store(shared, settings).await
+}
+
+/// Adds a job (`id` `None`) or replaces job `id`; an S3 secret left out is
+/// kept.
+pub(super) async fn save_job(
+    shared: &Shared,
+    id: Option<String>,
+    mut job: BackupJob,
+) -> Result<(), ControlError> {
+    let mut settings = shared.backup_jobs.settings();
+    match id {
+        Some(id) => {
+            let Some(old) = settings.jobs.iter_mut().find(|j| j.id == id) else {
+                return Err(ControlError::NotFound(format!(
+                    "aucune sauvegarde « {id} »"
+                )));
+            };
+            if let (BackupTargetConfig::S3(new), BackupTargetConfig::S3(previous)) =
+                (&mut job.target, &old.target)
+                && new
+                    .secret_access_key
+                    .as_ref()
+                    .is_none_or(|s| s.expose().is_empty())
+            {
+                new.secret_access_key
+                    .clone_from(&previous.secret_access_key);
+            }
+            job.id = id;
+            job.legacy = old.legacy;
+            *old = job;
+        }
+        None => {
+            if settings.jobs.iter().any(|j| j.id == job.id) {
+                return Err(ControlError::Invalid(format!(
+                    "une sauvegarde « {} » existe déjà",
+                    job.id
+                )));
+            }
+            job.legacy = false;
+            settings.jobs.push(job);
+        }
+    }
+    store(shared, settings).await
+}
+
+/// Removes job `id`; what it sent stays on its target.
+pub(super) async fn delete_job(shared: &Shared, id: &str) -> Result<(), ControlError> {
+    let mut settings = shared.backup_jobs.settings();
+    let before = settings.jobs.len();
+    settings.jobs.retain(|j| j.id != id);
+    if settings.jobs.len() == before {
+        return Err(ControlError::NotFound(format!(
+            "aucune sauvegarde « {id} »"
+        )));
+    }
+    store(shared, settings).await?;
+    if let Some(db) = &shared.database
+        && let Err(e) = db.backup_forget_job(id).await
+    {
+        warn!(job = %id, error = %e, "backup: ledger not cleared");
+    }
+    Ok(())
+}
+
+/// A full pass of job `id` now.
+pub(super) fn run_job(shared: &Shared, id: &str) -> Result<(), ControlError> {
+    shared.backup_jobs.with_handle(id, JobHandle::run_now)
+}
+
+/// Lets job `id` make the deletions it blocked.
+pub(super) fn confirm_deletes(shared: &Shared, id: &str) -> Result<(), ControlError> {
+    shared
+        .backup_jobs
+        .with_handle(id, JobHandle::confirm_deletes)
+}
+
+/// Writes, lists then deletes a small file on the target of job `id`;
+/// returns what the target is.
+pub(super) async fn test_job(shared: &Shared, id: &str) -> Result<String, ControlError> {
+    let settings = shared.backup_jobs.settings();
+    let job = settings
+        .jobs
+        .iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| ControlError::NotFound(format!("aucune sauvegarde « {id} »")))?;
+    let target = target_of(shared, job)
+        .await
+        .map_err(ControlError::Invalid)?;
+    let probe = format!("{}/.rustnvr-probe", settings.origin);
+    let attempt = async {
+        target
+            .put(
+                &probe,
+                rustnvr_backup::target::body_from_bytes(bytes::Bytes::from_static(b"rustnvr")),
+            )
+            .await?;
+        let listed = target.list(&probe).await?;
+        target.delete(&probe).await?;
+        if listed.iter().any(|e| e.path == probe) {
+            Ok(())
+        } else {
+            Err(rustnvr_backup::TargetError::other(
+                "le fichier d'essai écrit n'apparaît pas dans la liste",
+            ))
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(60), attempt).await {
+        Ok(Ok(())) => Ok(target.describe()),
+        Ok(Err(e)) => Err(ControlError::Invalid(e.message)),
+        Err(_) => Err(ControlError::Invalid("pas de réponse en 60 s".to_owned())),
+    }
+}
+
+/// What a person needs to restore: the name of the installation, the
+/// recovery code and where the backups are; with the right passphrase only.
+pub(super) fn recovery(
+    shared: &Shared,
+    passphrase: &str,
+) -> Result<(String, String, Vec<String>), ControlError> {
+    let settings = shared.backup_jobs.settings();
+    if settings.passphrase.as_deref() != Some(passphrase) {
+        return Err(ControlError::Invalid(
+            "phrase secrète incorrecte".to_owned(),
+        ));
+    }
+    let key = settings
+        .master_key
+        .as_deref()
+        .and_then(|k| MasterKey::from_text(k).ok())
+        .ok_or_else(|| {
+            ControlError::Invalid("pas encore de clé : enregistrez la phrase secrète".to_owned())
+        })?;
+    let targets = settings
+        .jobs
+        .iter()
+        .map(|j| match &j.target {
+            BackupTargetConfig::Folder { destination } => {
+                format!(
+                    "{} : stockage « {destination} », dossier {FOLDER}/{}",
+                    j.name, settings.origin
+                )
+            }
+            BackupTargetConfig::S3(s) => format!(
+                "{} : S3 {}{}{} ({})",
+                j.name,
+                s.bucket,
+                if s.prefix.is_empty() { "" } else { "/" },
+                s.prefix,
+                s.endpoint.as_deref().unwrap_or("Amazon S3")
+            ),
+        })
+        .collect();
+    Ok((settings.origin, key.recovery_code(), targets))
+}
+
+/// The target of a job, for people (never a secret).
+fn target_label(job: &BackupJob) -> String {
+    match &job.target {
+        BackupTargetConfig::Folder { destination } => format!("stockage « {destination} »"),
+        BackupTargetConfig::S3(s) => {
+            let place = if s.prefix.is_empty() {
+                s.bucket.clone()
+            } else {
+                format!("{}/{}", s.bucket, s.prefix)
+            };
+            let host = s
+                .endpoint
+                .as_deref()
+                .map(|e| e.split_once("://").map_or(e, |(_, r)| r))
+                .and_then(|r| r.split(['/', '?', '#']).next())
+                .map(|h| h.rsplit_once('@').map_or(h, |(_, h)| h))
+                .unwrap_or("Amazon S3");
+            format!("S3 {place} ({host})")
+        }
+    }
+}
+
+/// Where a copy is: `disk:<destination>` or `s3:<service>`.
+fn medium_of(job: &BackupJob) -> String {
+    match &job.target {
+        BackupTargetConfig::Folder { destination } => format!("disk:{destination}"),
+        BackupTargetConfig::S3(s) => {
+            format!("s3:{}", s.endpoint.as_deref().unwrap_or("aws"))
+        }
+    }
+}
+
+/// The 3-2-1 rule for the recordings kept on `sources` (destinations) and
+/// the `jobs`.
+fn rule_321(sources: &HashSet<String>, jobs: &[BackupJob]) -> rustnvr_api::Rule321 {
+    let saving: Vec<&BackupJob> = jobs
+        .iter()
+        .filter(|j| j.enabled && j.contents.videos)
+        .collect();
+    let mut media: HashSet<String> = sources.iter().map(|d| format!("disk:{d}")).collect();
+    if media.is_empty() {
+        media.insert(format!("disk:{}", rustnvr_core::config::LOCAL_DESTINATION));
+    }
+    media.extend(saving.iter().map(|j| medium_of(j)));
+    let copies = 1 + u32::try_from(saving.len()).unwrap_or(u32::MAX - 1);
+    let media = u32::try_from(media.len()).unwrap_or(u32::MAX);
+    let offsite = saving
+        .iter()
+        .any(|j| matches!(j.target, BackupTargetConfig::S3(_)));
+    rustnvr_api::Rule321 {
+        copies,
+        media,
+        offsite,
+        ok: copies >= 3 && media >= 2 && offsite,
+    }
+}
+
+fn status_dto(s: JobStatus) -> rustnvr_api::BackupJobStatus {
+    rustnvr_api::BackupJobStatus {
+        running: s.running,
+        passes: s.passes,
+        last_pass_ms: s.last_pass_ms,
+        last_success_ms: s.last_success_ms,
+        last_error: s.last_error,
+        pending_files: s.pending_files,
+        pending_bytes: s.pending_bytes,
+        oldest_pending_ms: s.oldest_pending_ms,
+        sent_files: s.sent_files,
+        sent_bytes: s.sent_bytes,
+        rate_bps: s.rate_bps,
+        free_bytes: s.free_bytes,
+        deletes_blocked: s.deletes_blocked,
+        unbackable: s.unbackable,
+        next_pass_ms: s.next_pass_ms,
+    }
+}
+
+/// What the interface shows.
+pub(super) async fn view(shared: &Shared) -> rustnvr_api::BackupsView {
+    let settings = shared.backup_jobs.settings();
+    let mut statuses = shared.backup_jobs.statuses();
+    let (destinations, sources) = {
+        let state = shared.state.lock().await;
+        let outboxes: HashSet<&str> = state
+            .storage
+            .destinations
+            .iter()
+            .filter(|d| d.remote.is_some())
+            .map(|d| d.id.as_str())
+            .collect();
+        let destinations: Vec<String> =
+            std::iter::once(rustnvr_core::config::LOCAL_DESTINATION.to_owned())
+                .chain(
+                    state
+                        .storage
+                        .destinations
+                        .iter()
+                        .filter(|d| d.remote.is_none())
+                        .map(|d| d.id.clone()),
+                )
+                .collect();
+        let cameras: Vec<(String, Vec<String>)> = state
+            .configs
+            .iter()
+            .filter(|c| c.record.enabled)
+            .map(|c| (c.id.to_string(), c.record.destinations.clone()))
+            .collect();
+        let (picked, _) = pick_sources(&cameras, |d| outboxes.contains(d));
+        let sources: HashSet<String> = picked.into_iter().map(|(_, d)| d).collect();
+        (destinations, sources)
+    };
+    let jobs = settings
+        .jobs
+        .iter()
+        .map(|j| {
+            let mut job = j.clone();
+            let mut has_secret = false;
+            if let BackupTargetConfig::S3(s) = &mut job.target {
+                has_secret = s
+                    .secret_access_key
+                    .as_ref()
+                    .is_some_and(|k| !k.expose().is_empty());
+                s.secret_access_key = None;
+            }
+            let (status, alert) = statuses
+                .remove(&j.id)
+                .map_or((None, None), |(s, a)| (Some(status_dto(s)), a));
+            rustnvr_api::BackupJobView {
+                target_label: target_label(j),
+                offsite: matches!(j.target, BackupTargetConfig::S3(_)),
+                job,
+                has_secret,
+                status,
+                alert,
+            }
+        })
+        .collect();
+    rustnvr_api::BackupsView {
+        origin: settings.origin.clone(),
+        has_passphrase: settings.passphrase.is_some(),
+        has_key: settings.master_key.is_some(),
+        jobs,
+        rule_321: rule_321(&sources, &settings.jobs),
+        destinations,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video_job(id: &str, target: BackupTargetConfig) -> BackupJob {
+        let mut j = legacy_job(&AutoBackupConfig::default());
+        j.id = id.to_owned();
+        j.legacy = false;
+        j.contents.videos = true;
+        j.target = target;
+        j
+    }
+
+    #[test]
+    fn rule_321_counts_copies_media_and_offsite() {
+        let sources = HashSet::from(["local".to_owned()]);
+        let nas = video_job(
+            "nas",
+            BackupTargetConfig::Folder {
+                destination: "nas".to_owned(),
+            },
+        );
+        let s3 = video_job(
+            "s3",
+            BackupTargetConfig::S3(rustnvr_core::config::BackupS3 {
+                endpoint: Some("https://s3.example.net".to_owned()),
+                region: "eu".to_owned(),
+                bucket: "b".to_owned(),
+                prefix: String::new(),
+                access_key_id: "k".to_owned(),
+                secret_access_key: None,
+            }),
+        );
+        let r = rule_321(&sources, std::slice::from_ref(&nas));
+        assert_eq!((r.copies, r.media, r.offsite, r.ok), (2, 2, false, false));
+        let r = rule_321(&sources, &[nas.clone(), s3.clone()]);
+        assert_eq!((r.copies, r.media, r.offsite, r.ok), (3, 3, true, true));
+        // A copy on the disk it comes from is no second medium.
+        let same = video_job(
+            "same",
+            BackupTargetConfig::Folder {
+                destination: "local".to_owned(),
+            },
+        );
+        let r = rule_321(&sources, &[same, s3.clone()]);
+        assert_eq!((r.copies, r.media), (3, 2));
+        let mut off = s3;
+        off.enabled = false;
+        assert_eq!(rule_321(&sources, &[off]).copies, 1);
+    }
+
+    #[test]
+    fn labels_never_show_secrets() {
+        let j = video_job(
+            "s3",
+            BackupTargetConfig::S3(rustnvr_core::config::BackupS3 {
+                endpoint: Some("https://user:pw@s3.example.net/path?x=1".to_owned()),
+                region: "eu".to_owned(),
+                bucket: "b".to_owned(),
+                prefix: "nvr".to_owned(),
+                access_key_id: "k".to_owned(),
+                secret_access_key: Some(Secret::new("SECRET-DE-TEST")),
+            }),
+        );
+        let label = target_label(&j);
+        assert_eq!(
+            label,
+            "S3 b/nvr (user:pw@s3.example.net)".replace("user:pw@", ""),
+            "{label}"
+        );
+    }
+
+    #[test]
+    fn source_is_first_non_remote_destination() {
+        let cams = vec![(
+            "a".to_owned(),
+            vec!["s3out".to_owned(), "nas".to_owned(), "local".to_owned()],
+        )];
+        let (picked, unbackable) = pick_sources(&cams, |d| d == "s3out");
+        assert_eq!(picked, vec![("a".to_owned(), "nas".to_owned())]);
+        assert!(unbackable.is_empty());
+    }
+
+    #[test]
+    fn outbox_only_camera_is_reported() {
+        let cams = vec![
+            ("dehors".to_owned(), vec!["s3out".to_owned()]),
+            ("a".to_owned(), vec!["local".to_owned()]),
+        ];
+        let (picked, unbackable) = pick_sources(&cams, |d| d == "s3out");
+        assert_eq!(picked, vec![("a".to_owned(), "local".to_owned())]);
+        assert_eq!(unbackable, vec!["dehors".to_owned()]);
+    }
+
+    #[test]
+    fn legacy_settings_become_a_job() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "").expect("write");
+        let auto = AutoBackupConfig {
+            enabled: true,
+            destination: "nas".to_owned(),
+            every_days: 7,
+            keep: 4,
+            passphrase: Some("phrase-de-test".to_owned()),
+        };
+        std::fs::write(
+            config.with_file_name(MANAGED_BACKUP_FILE),
+            toml::to_string(&auto).expect("ser"),
+        )
+        .expect("write");
+        let jobs = BackupJobs::load(Some(&config)).settings();
+        assert_eq!(jobs.passphrase.as_deref(), Some("phrase-de-test"));
+        assert_eq!(jobs.jobs.len(), 1);
+        let j = &jobs.jobs[0];
+        assert!(j.legacy && j.enabled && j.contents.config && !j.contents.videos);
+        assert_eq!(j.keep_configs, 4);
+        assert_eq!(j.config_every_days, Some(7));
+        assert_eq!(
+            j.target,
+            BackupTargetConfig::Folder {
+                destination: "nas".to_owned()
+            }
+        );
+        assert_eq!(jobs.problems(MIN_PASSPHRASE), Vec::<String>::new());
+        // Written, and the automatic backup off.
+        assert_eq!(read_settings(&settings_file(&config)), Some(jobs.clone()));
+        let text =
+            std::fs::read_to_string(config.with_file_name(MANAGED_BACKUP_FILE)).expect("read");
+        let after: AutoBackupConfig =
+            toml::from_str(text.split("\n\n").last().expect("body")).expect("parse");
+        assert!(!after.enabled);
+        assert_eq!(after.passphrase.as_deref(), Some("phrase-de-test"));
+        // Loaded again: nothing changes.
+        assert_eq!(BackupJobs::load(Some(&config)).settings(), jobs);
+    }
+
+    #[test]
+    fn no_takeover_when_automatic_backup_is_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config.toml");
+        let auto = AutoBackupConfig::default();
+        std::fs::write(
+            config.with_file_name(MANAGED_BACKUP_FILE),
+            toml::to_string(&auto).expect("ser"),
+        )
+        .expect("write");
+        assert!(BackupJobs::load(Some(&config)).settings().jobs.is_empty());
+        assert!(!settings_file(&config).exists());
+    }
+}

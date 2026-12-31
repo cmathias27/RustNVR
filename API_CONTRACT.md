@@ -226,7 +226,7 @@ Ce que le serveur sait réellement faire. L'interface s'en sert pour afficher
 { "api_version": 1, "live_video": true, "live_transcode": true, "live_webrtc": true, "snapshots": true, "events": true,
   "motion_detection": true, "camera_management": true, "camera_probe": true,
   "recordings": true, "export": true, "protect": true, "bookmarks": true, "journeys": true, "retention": true, "settings_write": true,
-  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "ptz": true,
+  "mqtt": true, "ai": false, "users": true, "audit": true, "usage": true, "backup": true, "backup_jobs": true, "ptz": true,
   "talk": true, "usb_cameras": true, "restream_port": 8554, "restream_local_only": false, "mcp": false, "mcp_available": true }
 ```
 
@@ -267,7 +267,7 @@ détection de mouvement est possible (base de données et FFmpeg).
   "service_memory_limit_bytes": null, "service_scope": "container",
   "cameras_total": 4, "cameras_enabled": 3, "cameras_online": 2, "low_space": [],
   "storage_problems": [{ "name": "NAS", "problem": "/nas est sur le disque système : le partage réseau n'est pas monté" }],
-  "restart_needed": false,
+  "restart_needed": false, "config_restored": false, "backup_problem": false,
   "gpus": [{ "id": "card0", "name": "Intel Alder Lake-N [UHD Graphics]", "vendor": "intel",
              "driver": "i915", "device": "/dev/dri/renderD128", "status": "usable",
              "busy_percent": 12.5 }],
@@ -1557,6 +1557,96 @@ sauvegarde plus ancienne s'ouvre toujours (sans ces deux réglages).
   "journeys": 4, "restart_needed": true }`. Pris en compte au **redémarrage** de RustNVR ;
   d'ici là `GET /system` renvoie `config_restored: true` (bandeau de
   l'interface). Un fichier absent de la sauvegarde n'est jamais supprimé.
+
+### `/api/v1/backups` : sauvegardes
+
+Tâches de sauvegarde (administrateurs ; `capabilities.backup_jobs`, faux
+sans base de données) : enregistrements, images, base et configuration
+copiés vers un dossier d'une destination de stockage (`<racine>/.rustnvr-backups/<origine>/`)
+ou un seau compatible S3 (`<préfixe>/<origine>/`). Réglages dans
+`backups.ui.toml` à côté du fichier de configuration (0600, scellé par la
+clé du programme quand elle existe ; contient la phrase secrète, la clé
+maîtresse et les clés S3 ; compris dans la sauvegarde de configuration).
+Quand il n'existe pas et que la sauvegarde automatique (`backup.ui.toml`)
+est activée, elle est reprise par la tâche `config-auto` (`legacy: true` :
+mêmes dossier et noms `rustnvr-config-AAAAMMJJ-HHMMSS.rnvrbak`), et
+`/backup/auto` n'en fait plus.
+
+Disposition sur la destination : `rustnvr-backup.json` (manifeste : format,
+origine, version, clé maîtresse enveloppée par la phrase),
+`config/rustnvr-config-<horodatage>.rnvrbak`,
+`db/rustnvr-db-<horodatage>.sqlite[.zst][.rnvr]`,
+`videos/<caméra>/<jour>/<segment>.mp4[.zst][.rnvr]`,
+`images/<thumbnails|timelapses-<destination>>/<chemin>[.zst][.rnvr]`.
+`.rnvr` : chiffré (ChaCha20-Poly1305 par morceaux de 64 Kio) ; `.zst` :
+compressé.
+
+- `GET /backups` :
+
+```json
+{ "origin": "maison", "has_passphrase": true, "has_key": true,
+  "destinations": ["local", "nas"],
+  "rule_321": { "copies": 3, "media": 3, "offsite": true, "ok": true },
+  "jobs": [{ "id": "nas", "name": "NAS du salon", "enabled": true,
+    "target": { "type": "folder", "destination": "nas" },
+    "contents": { "config": true, "database": true, "videos": true, "images": true },
+    "only_events": false, "mode": "instant", "retention": { "kind": "follow" },
+    "compression": "auto", "encrypt": true, "keep_configs": 30, "keep_databases": 14,
+    "database_every_hours": 24, "alert_after_hours": 24,
+    "has_secret": false, "target_label": "stockage « nas »", "offsite": false,
+    "status": { "running": false, "passes": 12, "last_pass_ms": 1798712100250,
+      "last_success_ms": 1798712100250, "last_error": null, "pending_files": 0,
+      "pending_bytes": 0, "oldest_pending_ms": null, "sent_files": 8211,
+      "sent_bytes": 412000000000, "rate_bps": 2400000, "free_bytes": 1200000000000,
+      "deletes_blocked": null, "unbackable": [], "next_pass_ms": 1798712700250 },
+    "alert": null }] }
+```
+
+  `target` S3 : `{ "type": "s3", "endpoint", "region", "bucket", "prefix",
+  "access_key_id" }`, jamais la clé secrète (`has_secret`). `mode`
+  `scheduled` : `schedule: { "days": [1..7] (1 = lundi), "start_hour",
+  "end_hour" }` (heure locale ; fin avant le début : passe minuit).
+  `retention` : `follow` (ce que la rétention du serveur supprime est
+  supprimé), `{ "kind": "days", "days": N }` ou `forever` ; `max_size_gb`
+  facultatif. `compression` : `off`, `auto` (configuration et base),
+  `strong` (tout). `cameras` : liste ou absent (toutes) ; `only_events` ;
+  `max_kbps` ; `config_every_days` (absent : à chaque changement).
+  `status` : `null` pour une tâche désactivée. `alert` : pourquoi elle est
+  en alerte (aucune réussite depuis `alert_after_hours`, suppressions
+  bloquées, démarrage impossible) ; aussi `GET /system` → `backup_problem`,
+  MQTT `<p>/backup_problem`, et un message aux webhooks abonnés à
+  `storage`. `unbackable` : caméras qui n'enregistrent que vers une file
+  d'envoi S3/SFTP. `rule_321` : `copies` = 1 + tâches activées avec les
+  vidéos ; `media` = supports distincts (disque des enregistrements, chaque
+  partage, chaque prestataire) ; `offsite` : une tâche S3.
+- `PUT /backups/settings` `{ "origin", "passphrase"? }` : `origin` en
+  `[a-z0-9_-]` ; `passphrase` (8 caractères au moins) absente ou vide :
+  gardée. La clé maîtresse est créée avec la première phrase ; la changer
+  réenveloppe la clé dans le manifeste de chaque destination (rien n'est
+  rechiffré). → `BackupsView`.
+- `POST /backups/jobs` (nouvelle tâche, `id` en `[a-z0-9_-]`, unique) ·
+  `PUT /backups/jobs/{id}` (clé S3 absente : gardée) · `DELETE
+  /backups/jobs/{id}` (rien n'est effacé sur la destination) → `BackupsView`.
+  400 avec la liste des problèmes (phrase manquante, stockage inconnu ou
+  file d'envoi, S3 non chiffré ou incomplet, bornes…).
+- `POST /backups/jobs/{id}/run` : passage complet maintenant (même hors de
+  la plage). `POST /backups/jobs/{id}/confirm-deletes` : fait au prochain
+  passage les suppressions bloquées (plus d'un dixième d'une caméra, et
+  plus que ce qui lui a été envoyé en 7 jours). 404 pour une tâche
+  désactivée ou inconnue.
+- `POST /backups/jobs/{id}/test` : écrit, liste et supprime
+  `<origine>/.rustnvr-probe` → `{ "ok": true, "target": "S3 b/nvr (s3.example.net)" }`,
+  400 avec la raison.
+- `POST /backups/recovery` `{ "passphrase" }` → `{ "origin",
+  "recovery_code": "ABCD-EFGH-…" (14 groupes : la clé maîtresse et une
+  somme de contrôle, base32), "targets": ["…"] }` ; 400 si la phrase est
+  fausse.
+
+Garde-fous : une suppression « suivre le serveur » n'est faite que pour un
+segment effacé par la rétention ou la réserve d'espace (jamais sur la seule
+absence d'un fichier), et jamais quand le stockage de la caméra est
+inaccessible ou vide. Un partage non monté n'est jamais remplacé par le
+disque local.
 
 ### `GET /api/v1/backup/auto` · `PUT /api/v1/backup/auto` · `POST /api/v1/backup/auto/run`
 

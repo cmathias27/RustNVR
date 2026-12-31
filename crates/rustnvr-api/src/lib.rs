@@ -52,12 +52,12 @@ mod ws;
 
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
-    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupPreview,
-    BackupRestored, CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected,
-    ControlError, CoralView, DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView,
-    NvrControl, ReplayPicture, ReplayResult, RestreamInput, RestreamView, SettingsInput,
-    SettingsView, SpeechStatus, StreamInput, VisionModelsInput, VisionModelsView,
-    WebhookTestResult,
+    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupJobStatus,
+    BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView, CameraInput,
+    CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, CoralView,
+    DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
+    ReplayPicture, ReplayResult, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView,
+    SpeechStatus, StreamInput, VisionModelsInput, VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
 pub use routes::router;

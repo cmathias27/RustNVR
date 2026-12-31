@@ -47,7 +47,7 @@ H.264 / H.265 enregistrés **sans décodage ni réencodage**, Home Assistant par
     </td>
     <td width="50%" valign="top">
       <h3>🖱️ Tout dans l'interface</h3>
-      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegarde. Aucun fichier de configuration à modifier au quotidien.
+      Caméras (recherche sur le réseau, test de connexion avec aperçu en direct), stockage, détection, IA, MQTT, comptes, sauvegardes (enregistrements, images et réglages vers un partage ou S3, chiffrées, instantanées ou programmées). Aucun fichier de configuration à modifier au quotidien.
     </td>
   </tr>
   <tr>

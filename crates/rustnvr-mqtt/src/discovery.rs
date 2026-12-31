@@ -500,6 +500,21 @@ pub(crate) fn nvr_configs(
             .to_string(),
         ),
         (
+            config_topic(prefix, "binary_sensor", client_id, "backup_problem"),
+            json!({
+                "name": n.get("homeAssistant.backupProblem"),
+                "unique_id": format!("{node}_backup_problem"),
+                "object_id": format!("{node}_backup_problem"),
+                "device_class": "problem",
+                "state_topic": topics.system("backup_problem"),
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "device": nvr_device(client_id),
+                "availability": availability,
+            })
+            .to_string(),
+        ),
+        (
             config_topic(prefix, "sensor", client_id, "disk_used_percent"),
             json!({
                 "name": n.get("homeAssistant.diskUsed"),

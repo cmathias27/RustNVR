@@ -39,6 +39,13 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   le dossier `.rustnvr-backups` du NAS ou du disque local, les dernières
   gardées ; jamais dans le point de montage d'un NAS absent (testé sur un
   dossier temporaire, ⚠ pas encore sur le NAS).
+- Sauvegardes des enregistrements, images, base et configuration
+  (Paramètres → Sauvegarde) vers un disque, un partage ou un stockage
+  compatible S3 : instantanées ou programmées, chiffrées (clé de secours
+  imprimable), compressées au choix, qui suivent la rétention du serveur ou
+  gardent plus longtemps, avec garde-fous contre les suppressions massives,
+  règle 3-2-1 et alertes (bandeau, webhooks, Home Assistant). Testé sur des
+  dossiers temporaires ; ⚠ S3 pas encore essayé contre un vrai prestataire.
 - Ajout, modification et suppression de caméras depuis l'interface Web, sans
   redémarrage, avec test de connexion et aperçu en direct. Elles sont stockées
   dans `cameras.ui.toml` (à côté de `config.toml`, lisible par son seul

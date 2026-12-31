@@ -119,6 +119,16 @@ pub enum NvrEvent {
     },
     /// A recording segment was completed and renamed into place.
     SegmentFinished(SegmentInfo),
+    /// A backup job went into alert (no successful pass for too long,
+    /// deletions blocked, cannot start) or back to normal.
+    BackupState {
+        /// Job identifier.
+        job: String,
+        /// Its name.
+        name: String,
+        /// What is wrong (French); `None`: back to normal.
+        problem: Option<String>,
+    },
     /// Finished segments were deleted by the retention or the free-space
     /// reserve of a destination (backups that follow the server delete
     /// them too).

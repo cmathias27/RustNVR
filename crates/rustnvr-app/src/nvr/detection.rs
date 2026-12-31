@@ -2376,6 +2376,7 @@ impl NvrView for MqttBridge {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .is_empty(),
+                backup_problem: shared.backup_jobs.problem(),
                 detection_paused: shared
                     .engine
                     .detection_paused

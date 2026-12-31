@@ -49,6 +49,7 @@
 //! | `<p>/disk_used_percent` | number (local recordings disk) | yes |
 //! | `<p>/disk_low` | `ON` / `OFF` (a destination is short of space) | yes |
 //! | `<p>/storage_problem` | `ON` / `OFF` (a destination cannot be used: share not mounted, not writable…) | yes |
+//! | `<p>/backup_problem` | `ON` / `OFF` (a backup job is in alert: no successful backup for too long, deletions blocked) | yes |
 //!
 //! Messages are queued without ever blocking the NVR: when the broker is
 //! unreachable the client reconnects with an increasing delay, and the whole
@@ -360,6 +361,9 @@ pub struct SystemView {
     /// A storage destination cannot be used (share not mounted, not
     /// writable, not answering).
     pub storage_problem: bool,
+    /// A backup job is in alert (no successful backup for too long,
+    /// deletions blocked).
+    pub backup_problem: bool,
     /// Motion detection is paused on every camera.
     pub detection_paused: bool,
 }
@@ -1515,6 +1519,8 @@ impl Client {
         self.publish(topic, true, on_off(s.low_space));
         let topic = self.topics.system("storage_problem");
         self.publish(topic, true, on_off(s.storage_problem));
+        let topic = self.topics.system("backup_problem");
+        self.publish(topic, true, on_off(s.backup_problem));
         let topic = self.topics.system("detection");
         self.publish(topic, true, on_off(!s.detection_paused));
     }
@@ -1788,7 +1794,9 @@ impl Client {
                     .camera(&camera, &format!("line/{}/present", topic_label(&line)));
                 self.publish(topic, true, present.to_string());
             }
-            NvrEvent::StorageState { .. } => self.publish_system().await,
+            NvrEvent::StorageState { .. } | NvrEvent::BackupState { .. } => {
+                self.publish_system().await;
+            }
             NvrEvent::EventClip { event, state } => self.update_clip(&event, &state),
             // A time-lapse video ready: `<p>/<camera>/timelapse` (retained:
             // the last one).

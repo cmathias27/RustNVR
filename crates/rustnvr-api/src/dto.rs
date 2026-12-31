@@ -56,6 +56,9 @@ pub struct CapabilitiesDto {
     pub users: bool,
     /// Backup and restore of the configuration (`/backup`).
     pub backup: bool,
+    /// Backup jobs (`/backups`): recordings, pictures, database and
+    /// configuration copied to a folder or an S3 bucket.
+    pub backup_jobs: bool,
     /// Pan, tilt, zoom and presets of motorised cameras (ONVIF PTZ,
     /// `/cameras/{id}/ptz`), for the cameras with `ptz: true`.
     pub ptz: bool,
@@ -134,6 +137,8 @@ pub struct SystemDto {
     pub restart_needed: bool,
     /// A configuration backup was restored: restart the server to use it.
     pub config_restored: bool,
+    /// A backup job is in alert (Paramètres → Sauvegarde).
+    pub backup_problem: bool,
     /// A newer version was published on the watched repository.
     pub update_available: Option<String>,
     /// Graphics cards of the machine (Linux), and whether RustNVR may use them.

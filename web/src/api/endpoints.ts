@@ -20,7 +20,10 @@ import type {
   AutoBackupInput,
   AutoBackupRun,
   AutoBackupView,
+  BackupJob,
   BackupPreview,
+  BackupRecovery,
+  BackupsView,
   Bookmark,
   BackupRestored,
   CaptureDay,
@@ -458,6 +461,18 @@ export const restoreBackup = (data: string, passphrase: string, files: string[],
 export const getAutoBackup = () => apiGet<AutoBackupView>('/backup/auto', 70_000)
 export const setAutoBackup = (input: AutoBackupInput) => apiSend<AutoBackupView>('PUT', '/backup/auto', input, 70_000)
 export const runAutoBackup = () => apiSend<AutoBackupRun>('POST', '/backup/auto/run', undefined, 120_000)
+// Backup jobs: a share may take a moment to answer.
+const job = (id: string) => `/backups/jobs/${encodeURIComponent(id)}`
+export const getBackups = () => apiGet<BackupsView>('/backups', 70_000)
+export const setBackupSettings = (origin: string, passphrase?: string) =>
+  apiSend<BackupsView>('PUT', '/backups/settings', { origin, ...(passphrase ? { passphrase } : {}) }, 70_000)
+export const createBackupJob = (input: BackupJob) => apiSend<BackupsView>('POST', '/backups/jobs', input, 70_000)
+export const updateBackupJob = (id: string, input: BackupJob) => apiSend<BackupsView>('PUT', job(id), input, 70_000)
+export const deleteBackupJob = (id: string) => apiSend<BackupsView>('DELETE', job(id), undefined, 70_000)
+export const runBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/run`, undefined, 70_000)
+export const confirmBackupDeletes = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/confirm-deletes`, undefined, 70_000)
+export const testBackupJob = (id: string) => apiSend<{ ok: boolean; target: string }>('POST', `${job(id)}/test`, undefined, 90_000)
+export const getRecoverySheet = (passphrase: string) => apiSend<BackupRecovery>('POST', '/backups/recovery', { passphrase }, 30_000)
 export const resetPresence = (camera: string, line: string) =>
   apiSend<null>('POST', `/cameras/${encodeURIComponent(camera)}/presence/reset`, { line })
 

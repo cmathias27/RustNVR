@@ -5,6 +5,27 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2026.12.305 (fork, 2026-12-31)
+
+### Nouveautés
+- **Sauvegardes** (Paramètres → Sauvegarde), façon « Hyper Backup » : des
+  tâches qui copient les enregistrements, les images (vignettes,
+  time-lapses), la base (événements, comptes, réglages) et la configuration
+  vers un disque, un partage ou un prestataire compatible S3 (Backblaze,
+  Wasabi, OVH, Scaleway, Google Cloud Storage, MinIO…). Au fil de l'eau
+  (chaque enregistrement dès qu'il est terminé) ou à heures fixes (la nuit),
+  avec un débit maximal. Chiffrées avant l'envoi (ChaCha20-Poly1305, une clé
+  par installation protégée par la phrase secrète), compressées au choix
+  (zstd, la vidéo n'est jamais réencodée). Elles suivent la chronologie du
+  serveur (ce que la rétention supprime est supprimé) ou gardent plus
+  longtemps (N jours, tout). Un disque mort ou non monté ne vide jamais une
+  sauvegarde, et trop de suppressions d'un coup attendent une confirmation.
+  Indicateur de la règle 3-2-1, feuille de secours imprimable (clé de
+  secours), alerte (bandeau, webhooks « stockage », entité Home Assistant
+  « Sauvegarde en alerte ») quand une sauvegarde ne réussit plus.
+- La sauvegarde automatique de la configuration devient une tâche de
+  sauvegarde, avec ses réglages, son dossier et ses fichiers.
+
 ## 2026.12.304 (fork, 2026-12-30)
 
 ### Nouveautés

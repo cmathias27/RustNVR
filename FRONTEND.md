@@ -68,7 +68,7 @@ src/
     timeline/           Timeline (réutilisable), TimelineCard, useTimelineData, periods
     playback/           RecordingPlayer (HLS : hls.js chargé à la demande, HLS natif, ou fichier par fichier)
     storage/            StorageCard
-    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings
+    settings/           SettingsSection, StorageSettings (points de stockage, rétention), MqttSettings, BackupSettings + BackupJobs/BackupJobEditor/RecoverySheet (sauvegardes, règle 3-2-1, feuille de secours imprimée dans une fenêtre à part)
   pages/                Overview, Cameras, CameraDetail, Events, Images, Timelapses, Playback, Storage, Settings, About
 ```
 

@@ -3,13 +3,14 @@ import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
 import { createBackup, getAutoBackup, getDestinations, inspectBackup, restoreBackup, runAutoBackup, setAutoBackup } from '../../api/endpoints'
 import { useAuth, useReadOnly } from '../../auth/AuthGate'
-import { useIsDemo } from '../../data/DataContext'
+import { useData, useIsDemo } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatDateTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { AutoBackupView, BackupPreview, BackupRestored, Destination } from '../../types/api'
 import { Button } from '../ui/Button'
 import { SaveBar } from '../ui/Unsaved'
+import { BackupJobs } from './BackupJobs'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 /** Same rule as the server (`backup::MIN_PASSPHRASE`). */
@@ -26,6 +27,7 @@ const FILE_LABELS: Record<string, string> = {
   'updates.ui.toml': t('backupSettings.updates'),
   'mcp.ui.toml': t('backupSettings.mcp'),
   'backup.ui.toml': t('backupSettings.automaticBackupWithItsPassphrase'),
+  'backups.ui.toml': t('backupSettings.backupJobsWithTheirKey'),
 }
 
 /** Same limits as the server (`AUTO_BACKUP_MAX_DAYS`, `AUTO_BACKUP_MAX_KEEP`). */
@@ -495,6 +497,7 @@ export function BackupSettings() {
   const demo = useIsDemo()
   const { user } = useAuth()
   const readOnly = useReadOnly()
+  const { capabilities } = useData()
   const blocked = demo
     ? t('common.notAvailableInDemoMode2')
     : readOnly || (user && user.role !== 'admin')
@@ -502,8 +505,9 @@ export function BackupSettings() {
       : null
   return (
     <div className="space-y-8 px-5 py-4">
+      {capabilities?.backup_jobs && <BackupJobs blocked={blocked} />}
       <CreateBackup blocked={blocked} />
-      <AutoBackup blocked={blocked} />
+      {!capabilities?.backup_jobs && <AutoBackup blocked={blocked} />}
       <RestoreBackup blocked={blocked} />
     </div>
   )

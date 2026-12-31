@@ -148,6 +148,7 @@ retenus vides).
 | `<p>/disk_used_percent` | nombre | oui |
 | `<p>/disk_low` | `ON` / `OFF` (un point de stockage à court d'espace) | oui |
 | `<p>/storage_problem` | `ON` / `OFF` (un point de stockage inutilisable : partage non monté, en lecture seule, qui ne répond pas…) ; entité « Stockage dégradé » | oui |
+| `<p>/backup_problem` | `ON` / `OFF` (une sauvegarde en alerte : pas de réussite depuis trop longtemps, suppressions bloquées) ; entité « Sauvegarde en alerte » | oui |
 
 Exemple de message `event` :
 

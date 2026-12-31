@@ -3,6 +3,7 @@
 //! can be changed at run time through the API.
 
 mod autobackup;
+mod backup_jobs;
 mod backups;
 mod clips;
 mod coral;
@@ -597,6 +598,8 @@ struct Shared {
     managed_mcp_file: Option<PathBuf>,
     /// The configuration file (backups).
     config_file: Option<PathBuf>,
+    /// The backup jobs (Paramètres → Sauvegarde).
+    backup_jobs: backup_jobs::BackupJobs,
     /// Automatic backups of the configuration.
     auto_backup: autobackup::AutoBackups,
     mqtt: tokio::sync::Mutex<MqttRuntime>,
@@ -964,6 +967,8 @@ impl Nvr {
             mcp: std::sync::RwLock::new(config.mcp.clone()),
             managed_mcp_file: config.managed_mcp_file.clone(),
             config_file: config.config_file.clone(),
+            // First: it may take the automatic backup over.
+            backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
             general: std::sync::Mutex::new(detection::GeneralSettings::from_config(config)),
             managed_settings_file: config.managed_settings_file.clone(),
@@ -1019,6 +1024,7 @@ impl Nvr {
             tokio::spawn(journeys::run(shared.clone(), cancel.child_token())),
             tokio::spawn(event_clips::run(shared.clone(), cancel.child_token())),
             tokio::spawn(autobackup::run(shared.clone(), cancel.child_token())),
+            tokio::spawn(backup_jobs::run(shared.clone(), cancel.child_token())),
         ];
         if let Some(db) = &database {
             background.push(tokio::spawn(index::run_indexer(
@@ -2353,6 +2359,80 @@ impl NvrControl for Controller {
         Box::pin(async move { autobackup::set(&self.0, input).await })
     }
 
+    fn backups(&self) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move { Ok(backup_jobs::view(&self.0).await) })
+    }
+
+    fn set_backup_settings(
+        &self,
+        origin: String,
+        passphrase: Option<String>,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::set_settings(&self.0, origin, passphrase).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn save_backup_job(
+        &self,
+        id: Option<String>,
+        job: rustnvr_core::config::BackupJob,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::save_job(&self.0, id, job).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn delete_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::delete_job(&self.0, &id).await?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn run_backup_job(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::run_job(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn confirm_backup_deletes(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
+        Box::pin(async move {
+            backup_jobs::confirm_deletes(&self.0, &id)?;
+            Ok(backup_jobs::view(&self.0).await)
+        })
+    }
+
+    fn test_backup_job(&self, id: String) -> BoxFuture<'_, Result<String, ControlError>> {
+        Box::pin(async move { backup_jobs::test_job(&self.0, &id).await })
+    }
+
+    fn backup_recovery(
+        &self,
+        passphrase: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupRecovery, ControlError>> {
+        Box::pin(async move {
+            let (origin, recovery_code, targets) = backup_jobs::recovery(&self.0, &passphrase)?;
+            Ok(rustnvr_api::BackupRecovery {
+                origin,
+                recovery_code,
+                targets,
+            })
+        })
+    }
+
     fn run_auto_backup(&self) -> BoxFuture<'_, Result<rustnvr_api::AutoBackupRun, ControlError>> {
         Box::pin(async move {
             let run = autobackup::run_now(&self.0).await;
@@ -2755,6 +2835,7 @@ async fn log_events(mut rx: tokio::sync::broadcast::Receiver<NvrEvent>, cancel: 
                 | NvrEvent::Crossing { .. }
                 | NvrEvent::StorageState { .. }
                 | NvrEvent::SegmentsDeleted { .. }
+                | NvrEvent::BackupState { .. }
                 | NvrEvent::Presence { .. }
                 | NvrEvent::PictureState { .. }
                 | NvrEvent::MotionSettingsChanged { .. }

@@ -37,10 +37,10 @@ const MAX_RETRY: Duration = Duration::from_secs(1_800);
 const DELETES_PER_PASS: u32 = 5_000;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
-/// Folder and names of the automatic backups of the configuration made
-/// before the backup jobs (kept for the job that took them over).
-const LEGACY_FOLDER: &str = ".rustnvr-backups";
-const LEGACY_PREFIX: &str = ".rustnvr-backups/rustnvr-config-";
+/// Names of the automatic backups of the configuration made before the
+/// backup jobs, at the root of the target (kept for the job that took them
+/// over).
+const LEGACY_PREFIX: &str = "rustnvr-config-";
 
 /// What a job is.
 #[derive(Clone, Debug)]
@@ -307,7 +307,7 @@ impl Job {
 
     fn origin_prefix(&self) -> String {
         if self.config().legacy {
-            format!("{LEGACY_FOLDER}/")
+            String::new()
         } else {
             format!("{}/", self.spec.origin)
         }

@@ -122,6 +122,7 @@ async fn capabilities(State(state): State<Arc<ApiState>>) -> Json<CapabilitiesDt
         audit: state.database.get().is_some(),
         usage: state.database.get().is_some(),
         backup: state.control.get().is_some(),
+        backup_jobs: state.control.get().is_some() && state.database.get().is_some(),
         ptz: state.control.get().is_some(),
         talk: state.control.get().is_some(),
         usb_cameras: cfg!(target_os = "linux") && state.control.get().is_some(),
@@ -930,6 +931,23 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
             get(crate::backup::auto).put(crate::backup::set_auto),
         )
         .route("/backup/auto/run", post(crate::backup::run_auto))
+        .route("/backups", get(crate::backup::jobs))
+        .route(
+            "/backups/settings",
+            axum::routing::put(crate::backup::set_settings),
+        )
+        .route("/backups/jobs", post(crate::backup::create_job))
+        .route(
+            "/backups/jobs/{id}",
+            axum::routing::put(crate::backup::update_job).delete(crate::backup::delete_job),
+        )
+        .route("/backups/jobs/{id}/run", post(crate::backup::run_job))
+        .route(
+            "/backups/jobs/{id}/confirm-deletes",
+            post(crate::backup::confirm_deletes),
+        )
+        .route("/backups/jobs/{id}/test", post(crate::backup::test_job))
+        .route("/backups/recovery", post(crate::backup::recovery))
         .route(
             "/protected",
             get(crate::protect::list).post(crate::protect::protect),

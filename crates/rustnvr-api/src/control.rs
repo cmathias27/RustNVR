@@ -389,6 +389,38 @@ pub trait NvrControl: Send + Sync {
     ) -> BoxFuture<'_, Result<AutoBackupView, ControlError>>;
     /// Makes an automatic backup now (with the stored settings, even off).
     fn run_auto_backup(&self) -> BoxFuture<'_, Result<AutoBackupRun, ControlError>>;
+    /// The backup jobs, their state and the 3-2-1 rule.
+    fn backups(&self) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Stores the name of the installation and the passphrase of the
+    /// backups (`None` or empty: kept).
+    fn set_backup_settings(
+        &self,
+        origin: String,
+        passphrase: Option<String>,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Adds a backup job (`id` `None`) or replaces job `id`.
+    fn save_backup_job(
+        &self,
+        id: Option<String>,
+        job: rustnvr_core::config::BackupJob,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Removes a backup job (what it sent stays where it is).
+    fn delete_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Starts a full pass of a backup job now.
+    fn run_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Lets a backup job make the deletions it blocked as too many.
+    fn confirm_backup_deletes(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
+    /// Writes, lists and deletes a small file where a job writes; what the
+    /// target is.
+    fn test_backup_job(&self, id: String) -> BoxFuture<'_, Result<String, ControlError>>;
+    /// The recovery sheet, with the right passphrase.
+    fn backup_recovery(
+        &self,
+        passphrase: String,
+    ) -> BoxFuture<'_, Result<BackupRecovery, ControlError>>;
     /// The presets of a motorised camera (ONVIF PTZ); fails when the camera
     /// has no ONVIF service configured or announces no PTZ.
     fn ptz_presets(&self, camera: String) -> BoxFuture<'_, Result<Vec<PtzPreset>, ControlError>>;
@@ -1020,6 +1052,100 @@ pub struct AutoBackupView {
     /// When the next one is due (milliseconds since the Unix epoch), while
     /// enabled.
     pub next_ms: Option<i64>,
+}
+
+/// The backup jobs (`GET /api/v1/backups`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupsView {
+    /// Name of this installation on the targets.
+    pub origin: String,
+    /// A passphrase is stored (never shown).
+    pub has_passphrase: bool,
+    /// The master key exists.
+    pub has_key: bool,
+    /// The jobs.
+    pub jobs: Vec<BackupJobView>,
+    /// The 3-2-1 rule.
+    pub rule_321: Rule321,
+    /// Storage destinations a folder job may write to (not the outboxes).
+    pub destinations: Vec<String>,
+}
+
+/// A backup job as shown: its settings without the S3 secret, its state.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupJobView {
+    /// Settings (`target.secret_access_key` never given).
+    #[serde(flatten)]
+    pub job: rustnvr_core::config::BackupJob,
+    /// An S3 secret is stored.
+    pub has_secret: bool,
+    /// Where it writes, for people.
+    pub target_label: String,
+    /// The target is away from the server (provider).
+    pub offsite: bool,
+    /// State, while enabled.
+    pub status: Option<BackupJobStatus>,
+    /// Why it is in alert.
+    pub alert: Option<String>,
+}
+
+/// State of a running backup job.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BackupJobStatus {
+    /// A pass is running.
+    pub running: bool,
+    /// Passes made since the start.
+    pub passes: u64,
+    /// End of the last pass (milliseconds since the Unix epoch).
+    pub last_pass_ms: Option<i64>,
+    /// End of the last successful pass.
+    pub last_success_ms: Option<i64>,
+    /// Why the last pass failed.
+    pub last_error: Option<String>,
+    /// Files waiting to be sent.
+    pub pending_files: u64,
+    /// Their size.
+    pub pending_bytes: u64,
+    /// Start of the oldest of them.
+    pub oldest_pending_ms: Option<i64>,
+    /// Files on the target.
+    pub sent_files: u64,
+    /// Their size (of the local files).
+    pub sent_bytes: u64,
+    /// Upload rate of the last pass (bytes per second).
+    pub rate_bps: u64,
+    /// Free space on the target, when known.
+    pub free_bytes: Option<u64>,
+    /// Deletions waiting for a confirmation (too many at once).
+    pub deletes_blocked: Option<String>,
+    /// Cameras that cannot be backed up (only an S3/SFTP outbox).
+    pub unbackable: Vec<String>,
+    /// When the next pass is due.
+    pub next_pass_ms: Option<i64>,
+}
+
+/// The 3-2-1 rule: 3 copies, on 2 kinds of media, 1 away.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Rule321 {
+    /// The recordings plus the enabled jobs saving them.
+    pub copies: u32,
+    /// Distinct media (the local disk, each share, each provider).
+    pub media: u32,
+    /// A copy is away from the server.
+    pub offsite: bool,
+    /// All three hold.
+    pub ok: bool,
+}
+
+/// What is needed to restore (`POST /api/v1/backups/recovery`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupRecovery {
+    /// Name of the installation on the targets.
+    pub origin: String,
+    /// The master key, to write down.
+    pub recovery_code: String,
+    /// Where the backups are.
+    pub targets: Vec<String>,
 }
 
 /// One automatic backup.

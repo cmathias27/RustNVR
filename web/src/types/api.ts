@@ -27,6 +27,8 @@ export interface Capabilities {
   users: boolean
   /** Backup and restore of the configuration (`/backup`). */
   backup: boolean
+  /** Backup jobs (`/backups`): recordings, pictures, database and configuration copied to a folder or an S3 bucket. */
+  backup_jobs?: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
   ptz?: boolean
   /** Talking through the cameras' loudspeakers (ONVIF backchannel); `/cameras/{id}/talk` tells whether a camera has one. */
@@ -119,6 +121,8 @@ export interface SystemInfo {
   restart_needed: boolean
   /** A configuration backup was restored: restart the server to use it. */
   config_restored?: boolean
+  /** A backup job is in alert (Settings → Backup). */
+  backup_problem?: boolean
   /** A newer version was published on the watched repository. */
   update_available: string | null
   /** Graphics cards of the machine (Linux). */
@@ -1426,6 +1430,122 @@ export interface AutoBackupInput {
   every_days: number
   keep: number
   passphrase?: string
+}
+
+/** Where a backup job writes. */
+export type BackupTarget =
+  | { type: 'folder'; destination: string }
+  | {
+      type: 's3'
+      endpoint?: string | null
+      region?: string
+      bucket: string
+      prefix?: string
+      access_key_id: string
+      /** Sent only to change it; never given back. */
+      secret_access_key?: string | null
+    }
+
+/** What a backup job saves. */
+export interface BackupContents {
+  config: boolean
+  database: boolean
+  videos: boolean
+  images: boolean
+}
+
+/** Days (1 = Monday … 7 = Sunday) and hours (local time) of a scheduled job; `end_hour` not after `start_hour`: across midnight. */
+export interface BackupSchedule {
+  days: number[]
+  start_hour: number
+  end_hour: number
+}
+
+/** How long the backup keeps what the server deleted. */
+export type BackupRetention = { kind: 'follow' } | { kind: 'days'; days: number } | { kind: 'forever' }
+
+export type BackupCompression = 'off' | 'auto' | 'strong'
+
+/** A backup job (`POST /backups/jobs`, `PUT /backups/jobs/{id}`). */
+export interface BackupJob {
+  id: string
+  name: string
+  enabled: boolean
+  target: BackupTarget
+  contents: BackupContents
+  /** Cameras saved; absent or null: all. */
+  cameras?: string[] | null
+  only_events?: boolean
+  mode: 'instant' | 'scheduled'
+  schedule?: BackupSchedule | null
+  retention: BackupRetention
+  max_size_gb?: number | null
+  compression?: BackupCompression
+  encrypt?: boolean
+  /** Kilobytes per second. */
+  max_kbps?: number | null
+  keep_configs?: number
+  /** Null: a configuration backup at each change. */
+  config_every_days?: number | null
+  keep_databases?: number
+  database_every_hours?: number
+  alert_after_hours?: number
+  /** Took the automatic backup over (writes under its old names). */
+  legacy?: boolean
+}
+
+/** State of a running backup job. */
+export interface BackupJobStatus {
+  running: boolean
+  passes: number
+  last_pass_ms: number | null
+  last_success_ms: number | null
+  last_error: string | null
+  pending_files: number
+  pending_bytes: number
+  oldest_pending_ms: number | null
+  sent_files: number
+  sent_bytes: number
+  rate_bps: number
+  free_bytes: number | null
+  deletes_blocked: string | null
+  unbackable: string[]
+  next_pass_ms: number | null
+}
+
+/** A backup job as shown (`GET /backups`): its settings without the S3 secret, its state. */
+export interface BackupJobView extends BackupJob {
+  has_secret: boolean
+  target_label: string
+  offsite: boolean
+  status: BackupJobStatus | null
+  alert: string | null
+}
+
+/** The 3-2-1 rule: 3 copies, 2 kinds of media, 1 away. */
+export interface Rule321 {
+  copies: number
+  media: number
+  offsite: boolean
+  ok: boolean
+}
+
+/** GET /api/v1/backups. */
+export interface BackupsView {
+  origin: string
+  has_passphrase: boolean
+  has_key: boolean
+  jobs: BackupJobView[]
+  rule_321: Rule321
+  /** Storage destinations a folder job may write to. */
+  destinations: string[]
+}
+
+/** POST /api/v1/backups/recovery. */
+export interface BackupRecovery {
+  origin: string
+  recovery_code: string
+  targets: string[]
 }
 
 /** Kept pictures of one camera on one day (`GET /ai/captures`). */
