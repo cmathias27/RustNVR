@@ -26,6 +26,10 @@ import type {
   BackupsView,
   Bookmark,
   BackupRestored,
+  RestoreCatalog,
+  RestoreOpenInput,
+  RestoreRunInput,
+  RestoreState,
   CaptureDay,
   CapturePicture,
   ReplayResult,
@@ -476,6 +480,16 @@ export const runBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(
 export const confirmBackupDeletes = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/confirm-deletes`, undefined, 70_000)
 export const testBackupJob = (id: string) => apiSend<{ ok: boolean; target: string }>('POST', `${job(id)}/test`, undefined, 90_000)
 export const getRecoverySheet = (passphrase: string) => apiSend<BackupRecovery>('POST', '/backups/recovery', { passphrase }, 30_000)
+export const verifyBackupJob = (id: string) => apiSend<BackupsView>('POST', `${job(id)}/verify`, undefined, 70_000)
+// Restoring (administrators): opening a backup reads its whole list, Argon2 opens its key.
+export const openRestore = (input: RestoreOpenInput) => apiSend<RestoreCatalog>('POST', '/restore/open', input, 130_000)
+export const inspectRestoreConfig = (path: string) => apiSend<BackupPreview>('POST', '/restore/config/inspect', { path }, 60_000)
+export const applyRestoreConfig = (path: string, files: string[], motion: boolean) =>
+  apiSend<BackupRestored>('POST', '/restore/config/apply', { path, files, motion }, 60_000)
+export const runRestore = (input: RestoreRunInput) => apiSend<RestoreState>('POST', '/restore/run', input, 70_000)
+export const getRestoreState = () => apiGet<RestoreState>('/restore/status')
+export const cancelRestore = () => apiSend<RestoreState>('POST', '/restore/cancel')
+export const closeRestore = () => apiSend<RestoreState>('POST', '/restore/close')
 // Receiving the backups of other RustNVR (administrators).
 const vaultOrigin = (id: string) => `/vault/origins/${encodeURIComponent(id)}`
 export const getVault = () => apiGet<VaultView>('/vault', 30_000)

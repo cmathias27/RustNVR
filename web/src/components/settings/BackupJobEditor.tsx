@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { describeError } from '../../api/client'
 import { createBackupJob, updateBackupJob } from '../../api/endpoints'
 import { t } from '../../lib/i18n'
-import type { BackupCompression, BackupJob, BackupJobView, BackupRetention, BackupsView } from '../../types/api'
+import type { BackupCompression, BackupJob, BackupJobView, BackupRetention, BackupsView, BackupTarget } from '../../types/api'
 import { Button } from '../ui/Button'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
@@ -12,10 +12,8 @@ const checkCls = 'size-4 accent-accent'
 const NAME_MAX = 60
 const DAYS = [1, 2, 3, 4, 5, 6, 7]
 
-interface Draft {
-  id: string
-  name: string
-  enabled: boolean
+/** Where a backup is (the job editor, opening a backup to restore). */
+export interface TargetDraft {
   kind: 'folder' | 's3' | 'rustnvr'
   destination: string
   url: string
@@ -27,6 +25,16 @@ interface Draft {
   accessKey: string
   secret: string
   hasSecret: boolean
+  legacy: boolean
+}
+
+/** An empty target. */
+export const emptyTarget: TargetDraft = { kind: 'folder', destination: '', url: '', code: '', endpoint: '', region: 'us-east-1', bucket: '', prefix: '', accessKey: '', secret: '', hasSecret: false, legacy: false }
+
+interface Draft extends TargetDraft {
+  id: string
+  name: string
+  enabled: boolean
   config: boolean
   database: boolean
   videos: boolean
@@ -49,7 +57,7 @@ interface Draft {
   keepDatabases: number
   databaseHours: number
   alertHours: number
-  legacy: boolean
+  verifyDays: number
 }
 
 function toDraft(j: BackupJobView | null): Draft {
@@ -92,6 +100,7 @@ function toDraft(j: BackupJobView | null): Draft {
     keepDatabases: j?.keep_databases ?? 14,
     databaseHours: j?.database_every_hours ?? 24,
     alertHours: j?.alert_after_hours ?? 24,
+    verifyDays: j?.verify_every_days ?? 7,
     legacy: j?.legacy ?? false,
   }
 }
@@ -113,25 +122,40 @@ function idFrom(name: string, taken: string[]): string {
 
 const optionalNumber = (s: string) => (s.trim() === '' ? null : Number(s))
 
+/** The target described by `d`. */
+export function targetOf(d: TargetDraft): BackupTarget {
+  return d.kind === 'folder'
+    ? { type: 'folder', destination: d.destination }
+    : d.kind === 'rustnvr'
+      ? { type: 'rustnvr', url: d.url.trim().replace(/\/+$/, ''), ...(d.code.trim() ? { token: d.code.trim() } : {}) }
+      : {
+        type: 's3',
+        endpoint: d.endpoint.trim() || null,
+        region: d.region.trim() || 'us-east-1',
+        bucket: d.bucket.trim(),
+        prefix: d.prefix.trim().replace(/^\/+|\/+$/g, ''),
+        access_key_id: d.accessKey.trim(),
+        ...(d.secret ? { secret_access_key: d.secret } : {}),
+      }
+}
+
+/** Why the target `d` is incomplete. */
+export function targetProblem(d: TargetDraft): string | null {
+  if (d.kind === 'folder' && !d.destination) return t('backupJobs.chooseStorage')
+  if (d.kind === 's3' && (!d.bucket.trim() || !d.accessKey.trim())) return t('backupJobs.s3Incomplete')
+  if (d.kind === 's3' && !d.hasSecret && !d.secret) return t('backupJobs.s3Secret')
+  if (d.kind === 's3' && d.endpoint.trim() && !/^https?:\/\//.test(d.endpoint.trim())) return t('backupJobs.s3Endpoint')
+  if (d.kind === 'rustnvr' && !/^https?:\/\/[^/\s]+/.test(d.url.trim())) return t('backupJobs.rustnvrUrl')
+  if (d.kind === 'rustnvr' && !d.hasSecret && !/^rnvr1\.[a-z0-9-]+\.\S{40,}$/.test(d.code.trim())) return t('backupJobs.rustnvrCode')
+  return null
+}
+
 function toJob(d: Draft, taken: string[]): BackupJob {
   return {
     id: d.id || idFrom(d.name, taken),
     name: d.name.trim(),
     enabled: d.enabled,
-    target:
-      d.kind === 'folder'
-        ? { type: 'folder', destination: d.destination }
-        : d.kind === 'rustnvr'
-          ? { type: 'rustnvr', url: d.url.trim().replace(/\/+$/, ''), ...(d.code.trim() ? { token: d.code.trim() } : {}) }
-          : {
-            type: 's3',
-            endpoint: d.endpoint.trim() || null,
-            region: d.region.trim() || 'us-east-1',
-            bucket: d.bucket.trim(),
-            prefix: d.prefix.trim().replace(/^\/+|\/+$/g, ''),
-            access_key_id: d.accessKey.trim(),
-            ...(d.secret ? { secret_access_key: d.secret } : {}),
-          },
+    target: targetOf(d),
     contents: { config: d.config, database: d.database, videos: d.videos, images: d.images },
     cameras: d.allCameras ? null : d.cameras,
     only_events: d.onlyEvents,
@@ -147,6 +171,7 @@ function toJob(d: Draft, taken: string[]): BackupJob {
     keep_databases: d.keepDatabases,
     database_every_hours: d.databaseHours,
     alert_after_hours: d.alertHours,
+    verify_every_days: d.verifyDays,
     legacy: d.legacy,
   }
 }
@@ -156,16 +181,89 @@ function problem(d: Draft): string | null {
   const name = d.name.trim().length
   if (name === 0 || name > NAME_MAX) return t('backupJobs.nameLength', { max: NAME_MAX })
   if (!d.config && !d.database && !d.videos && !d.images) return t('backupJobs.chooseContents')
-  if (d.kind === 'folder' && !d.destination) return t('backupJobs.chooseStorage')
-  if (d.kind === 's3' && (!d.bucket.trim() || !d.accessKey.trim())) return t('backupJobs.s3Incomplete')
-  if (d.kind === 's3' && !d.hasSecret && !d.secret) return t('backupJobs.s3Secret')
-  if (d.kind === 's3' && d.endpoint.trim() && !/^https?:\/\//.test(d.endpoint.trim())) return t('backupJobs.s3Endpoint')
-  if (d.kind === 'rustnvr' && !/^https?:\/\/[^/\s]+/.test(d.url.trim())) return t('backupJobs.rustnvrUrl')
-  if (d.kind === 'rustnvr' && !d.hasSecret && !/^rnvr1\.[a-z0-9-]+\.\S{40,}$/.test(d.code.trim())) return t('backupJobs.rustnvrCode')
+  const target = targetProblem(d)
+  if (target) return target
   if (d.videos && !d.allCameras && d.cameras.length === 0) return t('backupJobs.chooseCameras')
   if (d.mode === 'scheduled' && d.days.length === 0) return t('backupJobs.chooseDays')
   if (d.retention === 'days' && !(d.keepDays >= 1 && d.keepDays <= 3650)) return t('backupJobs.keepDaysRange')
   return null
+}
+
+/** The fields of a target. */
+export function TargetFields({ d, set, destinations }: { d: TargetDraft; set: <K extends keyof TargetDraft>(k: K, v: TargetDraft[K]) => void; destinations: string[] }) {
+  return (
+    <>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="radio" className={checkCls} checked={d.kind === 'folder'} disabled={d.legacy} onChange={() => set('kind', 'folder')} />
+            {t('backupJobs.kindFolder')}
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" className={checkCls} checked={d.kind === 's3'} disabled={d.legacy} onChange={() => set('kind', 's3')} />
+            {t('backupJobs.kindS3')}
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" className={checkCls} checked={d.kind === 'rustnvr'} disabled={d.legacy} onChange={() => set('kind', 'rustnvr')} />
+            {t('backupJobs.kindRustnvr')}
+          </label>
+        </div>
+        {d.kind === 'rustnvr' ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm sm:col-span-2">
+              {t('backupJobs.rustnvrAddress')}
+              <input className={inputCls} value={d.url} placeholder="https://192.168.1.20:8080" onChange={(e) => set('url', e.target.value)} />
+              {d.url.trim().startsWith('http://') && <span className="mt-1 block text-xs text-warn">{t('backupJobs.rustnvrHttpWarning')}</span>}
+            </label>
+            <label className="text-sm sm:col-span-2">
+              {d.hasSecret ? t('backupJobs.rustnvrCodeKeep') : t('backupJobs.rustnvrCodeLabel')}
+              <input type="password" autoComplete="off" className={inputCls} value={d.code} placeholder="rnvr1.…" onChange={(e) => set('code', e.target.value)} />
+              <span className="mt-1 block text-xs text-muted">{t('backupJobs.rustnvrHelp')}</span>
+            </label>
+          </div>
+        ) : d.kind === 'folder' ? (
+          <label className="block text-sm">
+            {t('backupJobs.storage')}
+            <select className={inputCls} value={d.destination} onChange={(e) => set('destination', e.target.value)}>
+              <option value="">{t('backupSettings.choose')}</option>
+              {destinations.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-muted">{t('backupJobs.folderHelp')}</span>
+          </label>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm sm:col-span-2">
+              {t('backupJobs.endpoint')}
+              <input className={inputCls} value={d.endpoint} placeholder="https://s3.eu-central-003.backblazeb2.com" onChange={(e) => set('endpoint', e.target.value)} />
+              <span className="mt-1 block text-xs text-muted">{t('backupJobs.endpointHelp')}</span>
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.bucket')}
+              <input className={inputCls} value={d.bucket} onChange={(e) => set('bucket', e.target.value)} />
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.region')}
+              <input className={inputCls} value={d.region} onChange={(e) => set('region', e.target.value)} />
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.prefix')}
+              <input className={inputCls} value={d.prefix} onChange={(e) => set('prefix', e.target.value)} />
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.accessKey')}
+              <input className={inputCls} value={d.accessKey} autoComplete="off" onChange={(e) => set('accessKey', e.target.value)} />
+            </label>
+            <label className="text-sm sm:col-span-2">
+              {d.hasSecret ? t('backupJobs.secretKeep') : t('backupJobs.secret')}
+              <input type="password" autoComplete="new-password" className={inputCls} value={d.secret} onChange={(e) => set('secret', e.target.value)} />
+            </label>
+          </div>
+        )}
+    </>
+  )
 }
 
 /** Adds or changes a backup job. */
@@ -223,75 +321,7 @@ export function BackupJobEditor({
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t('backupJobs.where')}</legend>
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 'folder'} disabled={d.legacy} onChange={() => set('kind', 'folder')} />
-            {t('backupJobs.kindFolder')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 's3'} disabled={d.legacy} onChange={() => set('kind', 's3')} />
-            {t('backupJobs.kindS3')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" className={checkCls} checked={d.kind === 'rustnvr'} disabled={d.legacy} onChange={() => set('kind', 'rustnvr')} />
-            {t('backupJobs.kindRustnvr')}
-          </label>
-        </div>
-        {d.kind === 'rustnvr' ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-sm sm:col-span-2">
-              {t('backupJobs.rustnvrAddress')}
-              <input className={inputCls} value={d.url} placeholder="https://192.168.1.20:8080" onChange={(e) => set('url', e.target.value)} />
-              {d.url.trim().startsWith('http://') && <span className="mt-1 block text-xs text-warn">{t('backupJobs.rustnvrHttpWarning')}</span>}
-            </label>
-            <label className="text-sm sm:col-span-2">
-              {d.hasSecret ? t('backupJobs.rustnvrCodeKeep') : t('backupJobs.rustnvrCodeLabel')}
-              <input type="password" autoComplete="off" className={inputCls} value={d.code} placeholder="rnvr1.…" onChange={(e) => set('code', e.target.value)} />
-              <span className="mt-1 block text-xs text-muted">{t('backupJobs.rustnvrHelp')}</span>
-            </label>
-          </div>
-        ) : d.kind === 'folder' ? (
-          <label className="block text-sm">
-            {t('backupJobs.storage')}
-            <select className={inputCls} value={d.destination} onChange={(e) => set('destination', e.target.value)}>
-              <option value="">{t('backupSettings.choose')}</option>
-              {view.destinations.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-            <span className="mt-1 block text-xs text-muted">{t('backupJobs.folderHelp')}</span>
-          </label>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-sm sm:col-span-2">
-              {t('backupJobs.endpoint')}
-              <input className={inputCls} value={d.endpoint} placeholder="https://s3.eu-central-003.backblazeb2.com" onChange={(e) => set('endpoint', e.target.value)} />
-              <span className="mt-1 block text-xs text-muted">{t('backupJobs.endpointHelp')}</span>
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.bucket')}
-              <input className={inputCls} value={d.bucket} onChange={(e) => set('bucket', e.target.value)} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.region')}
-              <input className={inputCls} value={d.region} onChange={(e) => set('region', e.target.value)} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.prefix')}
-              <input className={inputCls} value={d.prefix} onChange={(e) => set('prefix', e.target.value)} />
-            </label>
-            <label className="text-sm">
-              {t('backupJobs.accessKey')}
-              <input className={inputCls} value={d.accessKey} autoComplete="off" onChange={(e) => set('accessKey', e.target.value)} />
-            </label>
-            <label className="text-sm sm:col-span-2">
-              {d.hasSecret ? t('backupJobs.secretKeep') : t('backupJobs.secret')}
-              <input type="password" autoComplete="new-password" className={inputCls} value={d.secret} onChange={(e) => set('secret', e.target.value)} />
-            </label>
-          </div>
-        )}
+        <TargetFields d={d} set={(k, v) => setD((p) => ({ ...p, [k]: v }))} destinations={view.destinations} />
       </fieldset>
 
       <fieldset className="space-y-2">
@@ -463,6 +493,10 @@ export function BackupJobEditor({
             <label className="text-sm">
               {t('backupJobs.alertHours')}
               <input type="number" min={1} max={720} className={inputCls} value={d.alertHours} onChange={(e) => set('alertHours', Number(e.target.value))} />
+            </label>
+            <label className="text-sm">
+              {t('backupJobs.verifyDays')}
+              <input type="number" min={1} max={30} className={inputCls} value={d.verifyDays} onChange={(e) => set('verifyDays', Number(e.target.value))} />
             </label>
           </div>
         )}

@@ -1,7 +1,7 @@
-import { AlertTriangle, CheckCircle2, CircleDashed, KeyRound, Pencil, Play, Plus, Save, ShieldCheck, Trash2, Wifi } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, FolderOpen, KeyRound, Pencil, Play, Plus, RotateCcw, Save, ScanSearch, ShieldCheck, Trash2, Wifi } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
-import { confirmBackupDeletes, deleteBackupJob, getBackups, runBackupJob, setBackupSettings, testBackupJob } from '../../api/endpoints'
+import { confirmBackupDeletes, deleteBackupJob, getBackups, runBackupJob, setBackupSettings, testBackupJob, verifyBackupJob } from '../../api/endpoints'
 import { useLive } from '../../data/DataContext'
 import { useAsync } from '../../hooks/useAsync'
 import { formatBytes, formatDateTime } from '../../lib/format'
@@ -10,6 +10,7 @@ import type { BackupJobView, BackupsView } from '../../types/api'
 import { Button } from '../ui/Button'
 import { BackupJobEditor } from './BackupJobEditor'
 import { RecoverySheet } from './RecoverySheet'
+import { RestorePanel } from './RestorePanel'
 import { VaultSettings } from './VaultSettings'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
@@ -119,7 +120,7 @@ function contentsText(j: BackupJobView): string {
     .join(' · ')
 }
 
-function JobCard({ job, onView, onEdit }: { job: BackupJobView; onView: (v: BackupsView) => void; onEdit: () => void }) {
+function JobCard({ job, onView, onEdit, onRestore }: { job: BackupJobView; onView: (v: BackupsView) => void; onEdit: () => void; onRestore: (() => void) | null }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
   const s = job.status
@@ -161,6 +162,14 @@ function JobCard({ job, onView, onEdit }: { job: BackupJobView; onView: (v: Back
           <Button size="sm" icon={<Play className="size-3.5" />} disabledReason={off} onClick={() => void act('run', () => runBackupJob(job.id), t('backupJobs.started'))}>
             {t('backupJobs.runNow')}
           </Button>
+          <Button size="sm" icon={<ScanSearch className="size-3.5" />} disabledReason={off ?? (s?.running ? t('backupJobs.running') : null)} onClick={() => void act('verify', () => verifyBackupJob(job.id), t('backupJobs.verifyStarted'))}>
+            {t('backupJobs.verifyNow')}
+          </Button>
+          {onRestore && (
+            <Button size="sm" icon={<RotateCcw className="size-3.5" />} disabledReason={busy ? t('backupSettings.pleaseWait') : null} onClick={onRestore}>
+              {t('backupJobs.restore')}
+            </Button>
+          )}
           <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={busy ? t('backupSettings.pleaseWait') : null} onClick={() => void act('test', () => testBackupJob(job.id).then((r) => r.target), '')}>
             {t('backupJobs.test')}
           </Button>
@@ -192,6 +201,10 @@ function JobCard({ job, onView, onEdit }: { job: BackupJobView; onView: (v: Back
           {s.rate_bps > 0 && <div>{t('backupJobs.rate', { rate: formatBytes(s.rate_bps) })}</div>}
           {s.free_bytes !== null && <div>{t('backupJobs.free', { size: formatBytes(s.free_bytes) })}</div>}
           {s.next_pass_ms !== null && <div>{t('backupJobs.next', { at: formatDateTime(s.next_pass_ms) })}</div>}
+          <div className={s.verify_problem ? 'text-err sm:col-span-2' : ''}>
+            {t('backupJobs.lastVerify')} {s.last_verify_ms ? formatDateTime(s.last_verify_ms) : t('backupJobs.never')}
+            {s.last_verify_ms ? ` · ${s.verify_problem ?? t('backupJobs.verifyOk')}` : ''}
+          </div>
           {s.unbackable.length > 0 && <div className="text-warn sm:col-span-2">{t('backupJobs.unbackable', { cameras: s.unbackable.join(', ') })}</div>}
           {s.last_error && !job.alert && <div className="text-err sm:col-span-2">{s.last_error}</div>}
         </dl>
@@ -202,11 +215,12 @@ function JobCard({ job, onView, onEdit }: { job: BackupJobView; onView: (v: Back
 }
 
 /** Paramètres → Sauvegarde: the backup jobs, the 3-2-1 rule, the recovery sheet. */
-export function BackupJobs({ blocked }: { blocked: string | null }) {
+export function BackupJobs({ blocked, restore }: { blocked: string | null; restore: boolean }) {
   const loaded = useAsync(async () => (blocked ? null : await getBackups()), [blocked])
   const [view, setView] = useState<BackupsView | null>(null)
   const [editing, setEditing] = useState<BackupJobView | 'new' | null>(null)
   const [sheet, setSheet] = useState(false)
+  const [restoring, setRestoring] = useState<{ id: string; name: string } | 'open' | null>(null)
   // Cameras received from another RustNVR are not backed up from here.
   const cameras = useLive((s) => s.cameras)
     .filter((c) => !c.received_from)
@@ -239,11 +253,17 @@ export function BackupJobs({ blocked }: { blocked: string | null }) {
         <Button icon={<KeyRound className="size-4" />} disabledReason={!view.has_key ? t('backupJobs.saveFirst') : null} onClick={() => setSheet(true)}>
           {t('backupJobs.recoverySheet')}
         </Button>
+        {restore && (
+          <Button icon={<FolderOpen className="size-4" />} disabledReason={restoring ? t('backupJobs.restoring') : null} onClick={() => setRestoring('open')}>
+            {t('backupJobs.openBackup')}
+          </Button>
+        )}
         <Button variant="primary" icon={<Plus className="size-4" />} disabledReason={!view.has_passphrase ? t('backupJobs.saveFirst') : editing ? t('backupJobs.editing') : null} onClick={() => setEditing('new')}>
           {t('backupJobs.add')}
         </Button>
       </div>
       {sheet && <RecoverySheet onClose={() => setSheet(false)} />}
+      {restoring && <RestorePanel key={restoring === 'open' ? 'open' : restoring.id} job={restoring === 'open' ? null : restoring} destinations={view.destinations} onClose={() => setRestoring(null)} />}
       {editing && (
         <BackupJobEditor
           initial={editing === 'new' ? null : editing}
@@ -261,7 +281,7 @@ export function BackupJobs({ blocked }: { blocked: string | null }) {
       ) : (
         <ul className="space-y-2">
           {view.jobs.map((j) => (
-            <JobCard key={j.id} job={j} onView={setView} onEdit={() => setEditing(j)} />
+            <JobCard key={j.id} job={j} onView={setView} onEdit={() => setEditing(j)} onRestore={restore ? () => setRestoring({ id: j.id, name: j.name }) : null} />
           ))}
         </ul>
       )}

@@ -29,6 +29,8 @@ export interface Capabilities {
   backup: boolean
   /** Backup jobs (`/backups`): recordings, pictures, database and configuration copied to a folder or an S3 bucket. */
   backup_jobs?: boolean
+  /** Restoring from a backup (`/restore`): configuration, database, recordings, pictures. */
+  restore?: boolean
   /** Backups of other RustNVR are received (`/vault`); their videos are read-only cameras. */
   vault?: boolean
   /** Pan, tilt, zoom and presets of motorised cameras (`/cameras/{id}/ptz`), for cameras with `ptz`. */
@@ -1501,6 +1503,8 @@ export interface BackupJob {
   keep_databases?: number
   database_every_hours?: number
   alert_after_hours?: number
+  /** A few files read back every this many days (1–30). */
+  verify_every_days?: number
   /** Took the automatic backup over (writes under its old names). */
   legacy?: boolean
 }
@@ -1522,6 +1526,10 @@ export interface BackupJobStatus {
   deletes_blocked: string | null
   unbackable: string[]
   next_pass_ms: number | null
+  /** End of the last check that the backup reads back. */
+  last_verify_ms?: number | null
+  /** What that check found wrong. */
+  verify_problem?: string | null
 }
 
 /** A backup job as shown (`GET /backups`): its settings without the S3 secret, its state. */
@@ -1588,6 +1596,81 @@ export interface VaultOriginInput {
 export interface VaultCode {
   origin: string
   code: string
+}
+
+/** `POST /restore/open`: a job of this installation, or a target with the passphrase or the recovery code. */
+export interface RestoreOpenInput {
+  job?: string
+  target?: BackupTarget
+  /** Name of the installation on the target; absent: the only one. */
+  origin?: string
+  passphrase?: string
+  recovery_code?: string
+}
+
+/** A configuration or a database copy of a backup. */
+export interface RestoreFile {
+  path: string
+  at_ms: number | null
+  bytes: number
+}
+
+export interface RestoreDay {
+  day: string
+  files: number
+  bytes: number
+}
+
+export interface RestoreCamera {
+  id: string
+  name: string
+  /** The camera exists here. */
+  here: boolean
+  days: RestoreDay[]
+}
+
+/** What an open backup holds. */
+export interface RestoreCatalog {
+  origin: string
+  rustnvr: string | null
+  created_ms: number | null
+  configs: RestoreFile[]
+  databases: RestoreFile[]
+  cameras: RestoreCamera[]
+  images: { thumbnails: number; timelapses: number }
+  /** The configurations can be opened. */
+  has_passphrase: boolean
+}
+
+/** `POST /restore/run`. */
+export interface RestoreRunInput {
+  database?: string | null
+  videos: { camera: string; to?: string; from_day: string; to_day: string }[]
+  images: boolean
+  protect: boolean
+}
+
+export interface RestoreProgress {
+  running: boolean
+  cancelled: boolean
+  files_done: number
+  files_total: number
+  bytes_done: number
+  bytes_total: number
+  skipped: number
+  current: string | null
+  errors: string[]
+  more_errors: number
+  started_ms: number
+  finished_ms: number | null
+  database_ready: boolean
+}
+
+/** `GET /restore/status`. */
+export interface RestoreState {
+  open: boolean
+  origin: string | null
+  progress: RestoreProgress | null
 }
 
 /** POST /api/v1/backups/recovery. */
