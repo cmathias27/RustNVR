@@ -101,6 +101,9 @@ const GROUPS: Group[] = [
   },
 ]
 
+/** Categories that became their own menu: a search still finds them. */
+const LINKS = [{ to: '/ai', label: t('settings.artificialIntelligence'), words: t('settings.wordsAi') }]
+
 /** Categories that were split or moved: an old link (`?section=`) still lands somewhere. */
 const MOVED: Record<string, Category> = { network: 'live', cameras: 'recording' }
 
@@ -518,7 +521,8 @@ function scopeHelp(scope: SystemInfo['service_scope']): string {
 
 export function SettingsPage() {
   const requested = useLocation().query.get('section')
-  const groups = useIsViewer() ? VIEWER_GROUPS : GROUPS
+  const viewer = useIsViewer()
+  const groups = viewer ? VIEWER_GROUPS : GROUPS
   const keys = groups.flatMap((g) => g.items.map((i) => i.key))
   const known = (name: string | null): Category | undefined => {
     const key = name ? (MOVED[name] ?? name) : undefined
@@ -537,7 +541,7 @@ export function SettingsPage() {
     <>
       <PageHeader title={t('settings.settings')} />
       <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" />
+        <GroupedNav groups={groups} current={category} onPick={(next) => leave(() => setCategory(next))} label={t('settings.settingsCategories')} storageKey="rustnvr.settingsClosedGroups" links={viewer ? [] : LINKS} />
         <div className="min-w-0 space-y-2">
           {group && <p className="hidden text-xs text-muted lg:block">{group.title} › {group.items.find((i) => i.key === category)?.label}</p>}
           <Section category={category} />

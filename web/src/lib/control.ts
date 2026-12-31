@@ -46,6 +46,15 @@ export function panBy(view: ZoomView, dx: number, dy: number, box: Box): ZoomVie
   return fit({ scale: view.scale, x: view.x + dx, y: view.y + dy }, box)
 }
 
+/**
+ * `view` for a frame resized from `from` to `to` (window resized, full
+ * screen): the same part of the picture stays shown, with no black edge.
+ */
+export function refit(view: ZoomView, from: Box, to: Box): ZoomView {
+  if (view.scale <= 1 || from.width <= 0 || from.height <= 0) return fit(view, to)
+  return fit({ scale: view.scale, x: (view.x * to.width) / from.width, y: (view.y * to.height) / from.height }, to)
+}
+
 /** The identifier after (`delta` 1) or before (-1) `id` in `ids`, going round; the first when `id` is not there. */
 export function neighbour(ids: readonly string[], id: string, delta: 1 | -1): string | null {
   if (ids.length === 0) return null

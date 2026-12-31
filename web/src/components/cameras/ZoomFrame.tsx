@@ -1,6 +1,6 @@
 import { Minus, Plus, Scan } from 'lucide-react'
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
-import { MAX_ZOOM, NO_ZOOM, panBy, zoomAt, type ZoomView } from '../../lib/control'
+import { MAX_ZOOM, NO_ZOOM, panBy, refit, zoomAt, type ZoomView } from '../../lib/control'
 import { t } from '../../lib/i18n'
 
 /** One step of the buttons and of a wheel notch. */
@@ -103,6 +103,23 @@ export function ZoomFrame({ enabled, view, onView, children }: { enabled: boolea
     }
   }, [enabled])
 
+  // A resized frame (window, full screen) keeps the same part of the
+  // picture: the shift is in pixels of the frame.
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let last = { width: el.clientWidth, height: el.clientHeight }
+    const observer = new ResizeObserver(() => {
+      const next = { width: el.clientWidth, height: el.clientHeight }
+      if (next.width === last.width && next.height === last.height) return
+      const before = last
+      last = next
+      if (current.current.scale > 1) change.current(refit(current.current, before, next))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   const zoomed = view.scale > 1
   return (
     <div
@@ -137,25 +154,28 @@ export function ZoomControls({ view, onView, box, compact = false }: { view: Zoo
     const size = box()
     if (size) onView(zoomAt(view, factor, { x: size.width / 2, y: size.height / 2 }, size))
   }
-  const btn = `flex items-center justify-center rounded-md disabled:opacity-40 ${compact ? 'size-8 bg-black/55 text-white hover:bg-black/80' : 'size-8 border border-line text-muted hover:text-fg'}`
+  const btn = `flex items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40 ${compact ? 'size-8 bg-black/55 text-white hover:bg-black/80' : 'size-8 border border-line text-muted hover:text-fg'}`
+  const whole = view.scale <= 1 ? t('zoom.notZoomed') : null
   return (
     <div role="group" aria-label={t('zoom.digitalZoom')} className="flex items-center gap-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-      <button type="button" className={btn} aria-label={t('zoom.zoomOut')} title={view.scale <= 1 ? t('zoom.notZoomed') : t('zoom.zoomOut')} disabled={view.scale <= 1} onClick={() => step(1 / STEP)}>
+      <ZoomButton className={btn} label={t('zoom.zoomOut')} disabledReason={whole} onClick={() => step(1 / STEP)}>
         <Minus className="size-4" aria-hidden />
-      </button>
-      <button
-        type="button"
-        className={`${btn} w-auto min-w-12 px-1.5 font-mono text-xs`}
-        aria-label={t('zoom.wholePicture')}
-        title={view.scale <= 1 ? t('zoom.help') : t('zoom.wholePicture')}
-        disabled={view.scale <= 1}
-        onClick={() => onView(NO_ZOOM)}
-      >
+      </ZoomButton>
+      <ZoomButton className={`${btn} w-auto min-w-12 px-1.5 font-mono text-xs`} label={t('zoom.wholePicture')} disabledReason={whole ? t('zoom.help') : null} onClick={() => onView(NO_ZOOM)}>
         {view.scale <= 1 ? <Scan className="size-4" aria-hidden /> : `×${view.scale.toFixed(1)}`}
-      </button>
-      <button type="button" className={btn} aria-label={t('zoom.zoomIn')} title={view.scale >= MAX_ZOOM ? t('zoom.maximum', { max: MAX_ZOOM }) : t('zoom.zoomIn')} disabled={view.scale >= MAX_ZOOM} onClick={() => step(STEP)}>
+      </ZoomButton>
+      <ZoomButton className={btn} label={t('zoom.zoomIn')} disabledReason={view.scale >= MAX_ZOOM ? t('zoom.maximum', { max: MAX_ZOOM }) : null} onClick={() => step(STEP)}>
         <Plus className="size-4" aria-hidden />
-      </button>
+      </ZoomButton>
     </div>
+  )
+}
+
+/** A zoom button; disabled with the reason given (shown as its tooltip and read out). */
+function ZoomButton({ label, disabledReason, className, onClick, children }: { label: string; disabledReason: string | null; className: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className={className} aria-label={label} title={disabledReason ?? label} aria-description={disabledReason ?? undefined} disabled={Boolean(disabledReason)} onClick={onClick}>
+      {children}
+    </button>
   )
 }

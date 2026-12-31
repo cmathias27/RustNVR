@@ -18,7 +18,7 @@ d'API, réglé depuis le **menu IA → onglet MCP**.
 | Transport | **Streamable HTTP** intégré au serveur Axum, `POST /api/v1/mcp`, sans état (pas de session MCP, réponses JSON, pas de flux SSE) ; plus un **pont stdio** `rustnvr mcp` pour les clients qui ne parlent que stdio |
 | Authentification | **Jeton d'API** existant (`Authorization: Bearer rnvr_…`), créé dans Compte → Jetons ; pas de nouveau mécanisme |
 | Périmètre | **Lecture + actions + administration**, par niveaux (`read`, `act`, `admin`) choisis dans l'interface, avec une liste noire que rien ne lève |
-| Interface | Onglets « Reconnaissance \| MCP » en haut de la section IA (`?section=ai&tab=mcp`) |
+| Interface | Onglets « Reconnaissance \| MCP » en haut de la page IA (menu IA, `/ai?tab=mcp`) ; l'ancien lien `/settings?section=ai` y redirige |
 | SDK | **JSON-RPC écrit à la main** (ADR 0002) : `rmcp` 3.13 tirait trop de dépendances pour quelques méthodes ; deux générations du protocole servies (2026-07-28 sans état, et `initialize` des versions 2025-11-25 / 06-18 / 03-26) |
 | Sans compte | MCP exige une base **et** au moins un compte (sinon 404, capability `mcp` à `false`) |
 

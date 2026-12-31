@@ -1,7 +1,7 @@
 // Pure logic of the control center (node --test, TypeScript stripped by Node).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MAX_ZOOM, neighbour, panBy, toggleId, zoomAt, type ZoomView } from '../src/lib/control.ts'
+import { MAX_ZOOM, neighbour, panBy, refit, toggleId, zoomAt, type ZoomView } from '../src/lib/control.ts'
 
 const BOX = { width: 400, height: 200 }
 const NONE: ZoomView = { scale: 1, x: 0, y: 0 }
@@ -46,4 +46,15 @@ test('neighbour goes round the list', () => {
 test('toggleId adds then removes', () => {
   assert.deepEqual(toggleId(['a'], 'b'), ['a', 'b'])
   assert.deepEqual(toggleId(['a', 'b'], 'a'), ['b'])
+})
+
+test('a resized frame keeps the same part of the picture, without black edges', () => {
+  const v = zoomAt(NONE, 2, { x: 400, y: 200 }, BOX)
+  assert.deepEqual(v, { scale: 2, x: -400, y: -200 })
+  // Twice as large (full screen): the shift doubles, still at the edge.
+  assert.deepEqual(refit(v, BOX, { width: 800, height: 400 }), { scale: 2, x: -800, y: -400 })
+  // Smaller: never beyond the picture.
+  const r = refit({ scale: 2, x: -400, y: -200 }, { width: 800, height: 400 }, BOX)
+  assert.ok(r.x >= -400 && r.y >= -200)
+  assert.deepEqual(refit(NONE, BOX, { width: 800, height: 400 }), NONE)
 })

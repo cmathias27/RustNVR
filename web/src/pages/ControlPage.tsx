@@ -161,7 +161,7 @@ const playbackAt = (camera: string, at: number) => `/playback?camera=${encodeURI
  * zoom, sound and « Parler » on the picture, PTZ and loudspeaker beside it,
  * its events and its timeline. The grid is unmounted meanwhile: its streams stop.
  */
-function LiveFocus({ camera, cameras, ids, onClose }: { camera: Camera; cameras: Camera[]; ids: string[]; onClose: () => void }) {
+function LiveFocus({ camera, cameras, ids, heard, onClose }: { camera: Camera; cameras: Camera[]; ids: string[]; heard: boolean; onClose: () => void }) {
   const viewer = useIsViewer()
   const demo = useIsDemo()
   const live = useCapability('live_video') === true
@@ -169,17 +169,27 @@ function LiveFocus({ camera, cameras, ids, onClose }: { camera: Camera; cameras:
   const [stream, setStream] = useStoredValue<LiveStream>(STREAM_KEY, 'sub', (v) => (v === 'main' || v === 'sub' ? v : null))
   const [view, setView] = useState<ZoomView>(NO_ZOOM)
   const frame = useRef<HTMLDivElement>(null)
+  // The frame is shown full screen: its zoom buttons go inside it.
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    const onChange = () => setFull(document.fullscreenElement !== null && document.fullscreenElement === frame.current)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
   const go = (delta: 1 | -1) => {
     const next = neighbour(ids, camera.id, delta)
     if (next && next !== camera.id) navigate(focusHref(next), { replace: true })
   }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Keys typed in a field, or in the PTZ pad, stay theirs.
+      // Keys typed in a field, or in the PTZ pad, stay theirs; so do a
+      // shortcut (Ctrl, Alt…), an open menu or dialog, and the full screen.
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      if (document.fullscreenElement || document.querySelector('dialog[open], [role="dialog"]')) return
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], [role="group"], [role="radiogroup"]')) return
-      if (e.key === 'Escape' && !document.fullscreenElement && !document.querySelector('dialog[open], [role="dialog"]')) onClose()
-      else if (e.key === 'ArrowLeft' && !e.altKey) go(-1)
-      else if (e.key === 'ArrowRight' && !e.altKey) go(1)
+      if (e.key === 'Escape') onClose()
+      else if (e.key === 'ArrowLeft') go(-1)
+      else if (e.key === 'ArrowRight') go(1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -230,10 +240,16 @@ function LiveFocus({ camera, cameras, ids, onClose }: { camera: Camera; cameras:
       </div>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-4">
-          <div ref={frame} className="card @container aspect-video overflow-hidden bg-black">
+          <div ref={frame} className="card @container relative aspect-video overflow-hidden bg-black">
             <ZoomFrame enabled view={view} onView={setView}>
-              <CameraPlayer camera={camera} active large stream={camera.has_sub_stream ? stream : undefined} />
+              {/* Starts with the sound of its tile in the grid. */}
+              <CameraPlayer key={camera.id} camera={camera} active large stream={camera.has_sub_stream ? stream : undefined} startSound={heard} />
             </ZoomFrame>
+            {full && playing && (
+              <div className="absolute top-3 left-3">
+                <ZoomControls compact view={view} onView={setView} box={() => frame.current && { width: frame.current.clientWidth, height: frame.current.clientHeight }} />
+              </div>
+            )}
           </div>
           <TimelineCard rows={row} onSelect={(id, at) => navigate(playbackAt(id, at))} />
         </div>
@@ -313,7 +329,7 @@ export function ControlPage() {
     <div className="flex flex-col gap-4">
       <ControlTabs current="live" camera={focus?.id ?? null} />
       {focus ? (
-        <LiveFocus key={focus.id} camera={focus} cameras={cameras} ids={focusIds} onClose={close} />
+        <LiveFocus key={focus.id} camera={focus} cameras={cameras} ids={focusIds} heard={heard.includes(focus.id)} onClose={close} />
       ) : (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <section aria-labelledby="cams-title" className="flex min-w-0 flex-col gap-4">

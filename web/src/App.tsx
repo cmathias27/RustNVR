@@ -6,7 +6,7 @@ import { EmptyState, LoadingState } from './components/ui/States'
 import { AuthGate, useIsViewer } from './auth/AuthGate'
 import { adminPage } from './components/layout/nav'
 import { DataProvider } from './data/DataContext'
-import { Link, matchPath, useLocation } from './lib/router'
+import { Link, matchPath, navigate, useLocation } from './lib/router'
 import { ControlPage } from './pages/ControlPage'
 import { t } from './lib/i18n'
 import { DEMO_SITE } from './lib/build'
@@ -123,7 +123,13 @@ function Routes() {
   const viewer = useIsViewer()
   let page: ReactNode
   // Paramètres → IA became its own menu: old links still land there.
-  const ai = path === '/ai' || (path === '/settings' && query.get('section') === 'ai')
+  const oldAi = path === '/settings' && query.get('section') === 'ai'
+  const ai = path === '/ai' || oldAi
+  const aiTarget = query.get('tab') === 'mcp' ? '/ai?tab=mcp' : '/ai'
+  // The address becomes /ai (menu, window of the desktop), in place of the old one.
+  useEffect(() => {
+    if (oldAi) navigate(aiTarget, { replace: true })
+  }, [oldAi, aiTarget])
   const detail = matchPath('/cameras/:id', path)
   if (viewer && adminPage(ai ? '/ai' : path))
     page = (

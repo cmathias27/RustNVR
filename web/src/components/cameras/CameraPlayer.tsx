@@ -6,7 +6,7 @@ import { usePageVisible } from '../../hooks/useUi'
 import { formatTime } from '../../lib/format'
 import type { Camera } from '../../types/api'
 import type { LiveStream } from '../../api/endpoints'
-import { LivePlayer } from './LivePlayer'
+import { LivePlayer, type LiveSoundState } from './LivePlayer'
 import { LiveTalkButton } from './LiveTalkButton'
 import { MaskOverlay } from './MaskOverlay'
 import { WebrtcPlayer } from './WebrtcPlayer'
@@ -27,6 +27,8 @@ export const CameraPlayer = memo(function CameraPlayer({
   stream,
   lowLatency = false,
   sound,
+  startSound,
+  onSound,
 }: {
   camera: Camera
   active: boolean
@@ -37,6 +39,10 @@ export const CameraPlayer = memo(function CameraPlayer({
   lowLatency?: boolean
   /** Sound of a tile chosen by the page (control center grid): asked for only while true. */
   sound?: boolean
+  /** Sound of the large view at the start, the viewer's choice not kept (the tile's choice in the grid). */
+  startSound?: boolean
+  /** Told what a tile whose sound is on really hears (see `LivePlayer`). */
+  onSound?: (state: LiveSoundState | null) => void
 }) {
   const demo = useIsDemo()
   const live = useCapability('live_video')
@@ -65,6 +71,8 @@ export const CameraPlayer = memo(function CameraPlayer({
         // Sound in the large view (camera page), or on a tile whose sound was turned on.
         audio={(sound ?? large) && camera.record_audio && camera.audio !== null}
         sound={sound}
+        startSound={startSound}
+        onSound={onSound}
       />
     )
     const masks = camera.privacy_masks ?? []

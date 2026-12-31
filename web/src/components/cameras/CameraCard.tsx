@@ -1,4 +1,4 @@
-import { Eye, EyeOff, GripVertical, Maximize, Moon, Volume2, VolumeX, ZoomIn } from 'lucide-react'
+import { Expand, Eye, EyeOff, GripVertical, Maximize, Moon, Volume2, VolumeX, ZoomIn } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useCapability, useIsDemo } from '../../data/DataContext'
 import { useInView } from '../../hooks/useUi'
@@ -10,6 +10,7 @@ import { IconButton } from '../ui/Button'
 import { Badge } from '../ui/Card'
 import { CameraStatusBadge } from '../ui/StatusIndicator'
 import { CameraPlayer } from './CameraPlayer'
+import type { LiveSoundState } from './LivePlayer'
 import { RecordingBadge } from './RecordingBadge'
 import { SeenObjects } from './SeenObjects'
 import { ZoomControls, ZoomFrame } from './ZoomFrame'
@@ -22,9 +23,10 @@ function fullscreenReason(demo: boolean, live: boolean | null, camera: Camera): 
   return null
 }
 
-/** Why the sound of a tile cannot be turned on, or null. */
-function soundReason(camera: Camera): string | null {
+/** Why the sound of a tile cannot be turned on, or null; `live` is what its player really hears. */
+function soundReason(camera: Camera, live: LiveSoundState | null = null): string | null {
   if (!camera.record_audio || camera.audio === null) return t('cameraCard.noSound')
+  if (live === 'none') return t('cameraCard.soundNotPlayable')
   return null
 }
 
@@ -48,7 +50,8 @@ const DARK_TILE = {
  * A live tile of the control center. The picture opens the large view, the
  * name the page of the camera. With `onToggleSound`, a loudspeaker button
  * turns the camera's sound on or off (asked for only while on); the magnifier
- * turns the digital zoom on (wheel, pinch, drag).
+ * turns the digital zoom on (wheel, pinch, drag, double click); while it is
+ * on, a click on the picture no longer opens the large view (a button does).
  */
 export const CameraCard = memo(function CameraCard({ camera, handle, heard = false, onToggleSound }: { camera: Camera; handle?: ReactNode; heard?: boolean; onToggleSound?: (id: string) => void }) {
   const demo = useIsDemo()
@@ -59,7 +62,16 @@ export const CameraCard = memo(function CameraCard({ camera, handle, heard = fal
   const reason = fullscreenReason(demo, live, camera)
   const [zooming, setZooming] = useState(false)
   const [view, setView] = useState<ZoomView>(NO_ZOOM)
+  // What the player really hears while the sound is on (stable setter: the player is memoised).
+  const [liveSound, setLiveSound] = useState<LiveSoundState | null>(null)
   const playing = !reason
+  const noSound = soundReason(camera, heard ? liveSound : null)
+  // Asked for, but cut by the browser until the next click (which brings it).
+  const blocked = heard && !noSound && liveSound === 'blocked'
+  const soundOn = heard && !noSound && !blocked
+  const open = () => {
+    if (!zooming) navigate(playback)
+  }
 
   const motion = camera.motion.active
   return (
@@ -72,12 +84,12 @@ export const CameraCard = memo(function CameraCard({ camera, handle, heard = fal
         role="link"
         tabIndex={0}
         aria-label={t('cameraCard.openLiveViewOfName', { name: camera.name })}
-        onClick={() => navigate(playback)}
+        onClick={open}
         onKeyDown={(e) => e.key === 'Enter' && navigate(playback)}
-        className="absolute inset-0 cursor-pointer"
+        className={`absolute inset-0 ${zooming ? '' : 'cursor-pointer'}`}
       >
         <ZoomFrame enabled={zooming} view={view} onView={setView}>
-          <CameraPlayer camera={camera} active={visible} sound={onToggleSound ? heard && !soundReason(camera) : undefined} />
+          <CameraPlayer camera={camera} active={visible} sound={onToggleSound ? heard && !soundReason(camera) : undefined} onSound={onToggleSound ? setLiveSound : undefined} />
         </ZoomFrame>
       </div>
       {/* Name and badges over the picture, on a shade that keeps them readable. */}
@@ -121,6 +133,11 @@ export const CameraCard = memo(function CameraCard({ camera, handle, heard = fal
               <ZoomControls compact view={view} onView={setView} box={() => ref.current && { width: ref.current.clientWidth, height: ref.current.clientHeight }} />
             </span>
           )}
+          {zooming && (
+            <span className="pointer-events-auto rounded-md bg-black/55 text-white">
+              <IconButton label={t('cameraCard.openLiveViewOfName', { name: camera.name })} icon={<Expand className="size-4" />} className="text-white hover:text-white" onClick={() => navigate(playback)} />
+            </span>
+          )}
           {playing && (
             <span className={`pointer-events-auto rounded-md text-white ${zooming ? 'bg-accent/80' : 'bg-black/55'}`}>
               <IconButton
@@ -136,14 +153,15 @@ export const CameraCard = memo(function CameraCard({ camera, handle, heard = fal
             </span>
           )}
           {onToggleSound && playing && (
-            <span className={`pointer-events-auto rounded-md text-white ${heard && !soundReason(camera) ? 'bg-accent/80' : 'bg-black/55'}`}>
+            <span className={`pointer-events-auto rounded-md text-white ${soundOn ? 'bg-accent/80' : 'bg-black/55'}`}>
               <IconButton
-                label={heard ? t('cameraCard.muteName', { name: camera.name }) : t('cameraCard.hearName', { name: camera.name })}
-                aria-pressed={heard}
-                icon={heard && !soundReason(camera) ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
-                disabledReason={soundReason(camera)}
+                label={blocked ? t('cameraCard.soundBlockedName', { name: camera.name }) : soundOn ? t('cameraCard.muteName', { name: camera.name }) : t('cameraCard.hearName', { name: camera.name })}
+                aria-pressed={soundOn}
+                icon={soundOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+                disabledReason={noSound}
                 className="text-white hover:text-white"
-                onClick={() => onToggleSound(camera.id)}
+                // Cut by the browser: this click brings the sound back (any click does), it does not turn it off.
+                onClick={() => !blocked && onToggleSound(camera.id)}
               />
             </span>
           )}
