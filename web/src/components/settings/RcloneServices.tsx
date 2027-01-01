@@ -85,9 +85,9 @@ function OAuthStep({ name, type, step, onStep }: { name: string; type: string; s
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-xs text-muted">{t('rclone.oauthOther')}</summary>
         <p className="mt-2 text-xs text-muted">{t('rclone.oauthOtherHelp', { command: `rclone authorize "${type}"` })}</p>
-        <textarea className={`${inputCls} h-20 py-2 font-mono text-xs`} value={token} placeholder='{"access_token":…}' onChange={(e) => setToken(e.target.value)} />
+        <textarea className={`${inputCls} h-20 py-2 font-mono text-xs`} value={token} placeholder='{"access_token":…} / eyJ…' onChange={(e) => setToken(e.target.value)} />
         <div className="mt-2">
-          <Button size="sm" disabledReason={!token.trim().startsWith('{') ? t('rclone.oauthTokenFirst') : wait} onClick={() => void paste()}>
+          <Button size="sm" disabledReason={!token.trim() ? t('rclone.oauthTokenFirst') : wait} onClick={() => void paste()}>
             {t('rclone.oauthUseToken')}
           </Button>
         </div>

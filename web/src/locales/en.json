@@ -2087,7 +2087,7 @@
   "rclone.oauthStep1": "Open the sign-in page of the service in a new tab, sign in and accept.",
   "rclone.oauthStep2": "The browser is then sent to a page that does not load (« 127.0.0.1 refused to connect » or similar): that is expected.",
   "rclone.oauthStep3": "Copy the whole address of that page (address bar, starting with http://127.0.0.1:53682/) and paste it here:",
-  "rclone.oauthTokenFirst": "Paste the token first (JSON).",
+  "rclone.oauthTokenFirst": "Paste the token first.",
   "rclone.oauthUseToken": "Use this token",
   "rclone.required": "An answer is needed.",
   "rclone.test": "Test",
