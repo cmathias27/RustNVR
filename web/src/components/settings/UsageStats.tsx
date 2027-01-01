@@ -88,8 +88,25 @@ export function UsageStats() {
   }, [load])
 
   const server = view?.series.find((s) => s.camera === null)?.points ?? []
-  const name = (id: string) => cameras.find((c) => c.id === id)?.name ?? id
+  const name = useCallback((id: string) => cameras.find((c) => c.id === id)?.name ?? id, [cameras])
   const cameraSeries = useMemo(() => (view?.series ?? []).filter((s) => s.camera !== null), [view])
+  const [flowOff, setFlowOff] = useState<Set<string>>(() => new Set())
+  // The total, then one curve per camera; a camera's points are found by
+  // their time, the server having one wherever a camera has one.
+  const flows = useMemo<ChartSeries[]>(() => {
+    const total: ChartSeries = { key: ' total', label: t('usageStats.allCameras'), pick: (p) => p.kbps, color: 'var(--color-accent)', meanColor: 'var(--color-fg)' }
+    const each = cameraSeries
+      .map((s) => ({ id: s.camera ?? '', byT: new Map(s.points.flatMap((p) => (p.kbps ? [[p.t, p.kbps] as const] : []))) }))
+      .filter((c) => c.byT.size > 0)
+      .map((c, i): ChartSeries => ({ key: c.id, label: name(c.id), pick: (p) => c.byT.get(p.t), color: PALETTE[i % PALETTE.length] ?? 'var(--color-info)' }))
+    return [total, ...each]
+  }, [cameraSeries, name])
+  // Curves hidden that are no longer there (camera gone, period without
+  // its measures) do not count; with none left, the total shows.
+  const flowShown = useMemo(() => {
+    const on = flows.filter((f) => !flowOff.has(f.key))
+    return on.length ? on : flows.slice(0, 1)
+  }, [flows, flowOff])
 
   if (demo) return <p className="text-sm text-muted">{t('usageStats.noStatisticsInTheDemo')}</p>
   return (
@@ -147,28 +164,32 @@ export function UsageStats() {
           </div>
           {measure === 'net' ? (
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('usageStats.networkCard')}>
-                {NET.map((n) => {
-                  const on = netShown[n.key]
-                  const last = on && NET.filter((o) => netShown[o.key]).length === 1
-                  return (
-                    <button
-                      key={n.key}
-                      type="button"
-                      aria-pressed={on}
-                      disabled={last}
-                      title={last ? t('usageStats.oneCurveStays') : undefined}
-                      onClick={() => setNetShown((v) => ({ ...v, [n.key]: !v[n.key] }))}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs disabled:cursor-not-allowed ${on ? 'border-line bg-bg-2 text-fg' : 'border-line text-muted line-through'}`}
-                    >
-                      <span className="size-2.5 rounded-full" style={{ background: on ? n.color : 'var(--color-line)' }} aria-hidden />
-                      {n.arrow} {n.label}
-                    </button>
-                  )
-                })}
-                <span className="text-xs text-muted">{t('usageStats.networkCardHelp')}</span>
-              </div>
+              <Toggles
+                items={NET.map((n) => ({ key: n.key, label: `${n.arrow} ${n.label}`, color: n.color }))}
+                shown={(k) => netShown[k as 'net_rx' | 'net_tx']}
+                onToggle={(k) => setNetShown((v) => ({ ...v, [k]: !v[k as 'net_rx' | 'net_tx'] }))}
+                label={t('usageStats.networkCard')}
+                help={t('usageStats.networkCardHelp')}
+              />
               <UsageChart points={server} series={NET.filter((n) => netShown[n.key])} view={view} unit={formatBitrate} label={t('usageStats.networkCard')} />
+            </div>
+          ) : measure === 'kbps' ? (
+            <div className="space-y-2">
+              <Toggles
+                items={flows}
+                shown={(k) => flowShown.some((f) => f.key === k)}
+                onToggle={(k) =>
+                  setFlowOff(() => {
+                    // From what is shown now, so a fallback total stays coherent.
+                    const n = new Set(flows.filter((f) => !flowShown.includes(f)).map((f) => f.key))
+                    if (!n.delete(k)) n.add(k)
+                    return n
+                  })
+                }
+                label={t('usageStats.cameraBitRate')}
+                help={t('usageStats.clickACameraToShow')}
+              />
+              <UsageChart points={server} series={flowShown} view={view} unit={formatBitrate} label={t('usageStats.cameraBitRate')} />
             </div>
           ) : (
             <UsageChart
@@ -183,6 +204,37 @@ export function UsageStats() {
           <CameraTable view={view} server={server} series={cameraSeries} name={name} />
         </>
       )}
+    </div>
+  )
+}
+
+/** Colours of the cameras' curves, in order (the total is in the accent colour). */
+const PALETTE = ['var(--color-info)', 'var(--color-ok)', 'var(--color-warn)', 'var(--color-motion)', 'var(--color-err)', 'var(--color-muted)']
+
+/** Buttons that show or hide each curve of a chart; the last one shown stays. */
+function Toggles({ items, shown, onToggle, label, help }: { items: { key: string; label: string; color: string }[]; shown: (key: string) => boolean; onToggle: (key: string) => void; label: string; help: string }) {
+  const count = items.filter((i) => shown(i.key)).length
+  return (
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
+      {items.map((n) => {
+        const on = shown(n.key)
+        const last = on && count === 1
+        return (
+          <button
+            key={n.key}
+            type="button"
+            aria-pressed={on}
+            disabled={last}
+            title={last ? t('usageStats.oneCurveStays') : undefined}
+            onClick={() => onToggle(n.key)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs disabled:cursor-not-allowed ${on ? 'border-line bg-bg-2 text-fg' : 'border-line text-muted line-through'}`}
+          >
+            <span className="size-2.5 rounded-full" style={{ background: on ? n.color : 'var(--color-line)' }} aria-hidden />
+            {n.label}
+          </button>
+        )
+      })}
+      <span className="text-xs text-muted">{help}</span>
     </div>
   )
 }

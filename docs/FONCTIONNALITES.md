@@ -406,6 +406,8 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   graphique, débit et reconnaissance d'objets sur 1 h, 24 h ou 7 jours, pour
   le serveur et pour chaque caméra (ses FFmpeg et son fil d'enregistrement),
   avec la moyenne et le pic de chaque minute (gardés 7 jours en base) ;
+  débit des caméras avec une courbe par caméra et le total, à afficher ou
+  masquer ; tous les débits affichés en octets par seconde (Ko/s, Mo/s) ;
   testé par les tests du relevé et de la base, ⚠ pas encore sur la vraie
   installation.
 - Aucun secret journalisé : identifiants retirés de l'URL, URL affichées sous

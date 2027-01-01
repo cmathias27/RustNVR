@@ -3106,5 +3106,7 @@
   "backupActivity.what.events": "événements",
   "backupActivity.what.database": "base de données",
   "backupActivity.what.config": "configuration",
-  "topbar.backupSection": "Sauvegarde"
+  "topbar.backupSection": "Sauvegarde",
+  "usageStats.allCameras": "Toutes les caméras",
+  "usageStats.clickACameraToShow": "Cliquez sur une caméra pour afficher ou masquer sa courbe."
 }

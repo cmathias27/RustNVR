@@ -3106,5 +3106,7 @@
   "backupActivity.what.events": "events",
   "backupActivity.what.database": "database",
   "backupActivity.what.config": "configuration",
-  "topbar.backupSection": "Backup"
+  "topbar.backupSection": "Backup",
+  "usageStats.allCameras": "All cameras",
+  "usageStats.clickACameraToShow": "Click a camera to show or hide its curve."
 }
