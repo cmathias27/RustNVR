@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.103 (fork, 2027-01-01)
+
+### Corrections
+- **Google Drive (et tout service à connexion OAuth) avec son propre `client_id`** : la connexion finissait sur « rclone a donné un jeton illisible ». Quand le service a des réglages qui lui sont propres, rclone rend le jeton codé en base64 et non en JSON. Cette forme est maintenant acceptée, y compris pour un jeton collé depuis un autre ordinateur (`rclone authorize "drive" "eyJ…"`).
+
 ## 2027.1.102 (fork, 2027-01-01)
 
 ### Changements

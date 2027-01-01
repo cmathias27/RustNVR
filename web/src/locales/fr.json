@@ -2087,7 +2087,7 @@
   "rclone.oauthStep1": "Ouvrez la page de connexion du service dans un nouvel onglet, connectez-vous et acceptez.",
   "rclone.oauthStep2": "Le navigateur arrive ensuite sur une page qui ne s'affiche pas (« 127.0.0.1 n'autorise pas la connexion » ou équivalent) : c'est normal.",
   "rclone.oauthStep3": "Copiez l'adresse complète de cette page (barre d'adresse, qui commence par http://127.0.0.1:53682/) et collez-la ici :",
-  "rclone.oauthTokenFirst": "Collez d'abord le jeton (JSON).",
+  "rclone.oauthTokenFirst": "Collez d'abord le jeton.",
   "rclone.oauthUseToken": "Utiliser ce jeton",
   "rclone.required": "Une réponse est nécessaire.",
   "rclone.test": "Tester",

@@ -243,12 +243,34 @@ impl Authorization {
                 "rclone n'a pas obtenu de jeton (code expiré ?) : recommencez".to_owned()
             })?;
         let _ = self.child.start_kill();
-        if serde_json::from_str::<serde_json::Value>(&token).is_ok_and(|v| v.is_object()) {
+        if readable_token(&token) {
             Ok(Secret::new(token))
         } else {
             Err("rclone a donné un jeton illisible : recommencez".to_owned())
         }
     }
+}
+
+/// Whether `token`, printed by `rclone authorize`, is one rclone takes back:
+/// the token itself (JSON), or, when the service has options of its own
+/// (`client_id`…, given to `rclone authorize` encoded), the settings to keep
+/// encoded the same way (base64 of a JSON object holding `token`).
+fn readable_token(token: &str) -> bool {
+    use base64::Engine as _;
+    let object = |bytes: &[u8]| {
+        serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .filter(serde_json::Value::is_object)
+    };
+    if object(token.as_bytes()).is_some() {
+        return true;
+    }
+    let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(compact.trim_end_matches('='))
+        .ok()
+        .and_then(|b| object(&b))
+        .is_some_and(|v| v.get("token").is_some_and(serde_json::Value::is_string))
 }
 
 type LinkSender = std::sync::Arc<std::sync::Mutex<Option<oneshot::Sender<(url::Url, String)>>>>;
@@ -335,6 +357,24 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         tokio::spawn(async move { axum::serve(listener, app).await });
         port
+    }
+
+    #[test]
+    fn takes_the_token_plain_or_encoded() {
+        use base64::Engine as _;
+        assert!(readable_token(
+            r#"{"access_token":"a","token_type":"Bearer"}"#
+        ));
+        // A service with its own client_id: rclone answers its settings,
+        // encoded (`configmap.Simple.Encode`: base64 without padding).
+        let blob = base64::engine::general_purpose::STANDARD_NO_PAD
+            .encode(r#"{"token":"{\"access_token\":\"a\"}","client_id":"x"}"#);
+        assert!(readable_token(&blob));
+        assert!(readable_token(&format!("{}\n{}", &blob[..10], &blob[10..])));
+        assert!(!readable_token("pas un jeton"));
+        assert!(!readable_token(
+            &base64::engine::general_purpose::STANDARD_NO_PAD.encode(r#"{"autre":"x"}"#)
+        ));
     }
 
     #[tokio::test]
