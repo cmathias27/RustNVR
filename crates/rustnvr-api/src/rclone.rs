@@ -169,6 +169,17 @@ pub(crate) async fn delete(
     Ok(Json(with_install(&state, view).await))
 }
 
+/// `POST /rclone/remotes/{name}/edit`: modifies a service, its first
+/// question.
+pub(crate) async fn edit(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(name): Path<String>,
+) -> Result<Json<RcloneStep>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.rclone_edit(name).await?))
+}
+
 /// `POST /rclone/remotes/{name}/test`.
 pub(crate) async fn test(
     State(state): State<Arc<ApiState>>,

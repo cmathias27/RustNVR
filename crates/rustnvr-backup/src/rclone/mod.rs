@@ -160,6 +160,9 @@ pub struct Question {
     pub exclusive: bool,
     /// An advanced option (folded in the interface).
     pub advanced: bool,
+    /// A secret is set already (a service modified): not shown, an empty
+    /// answer keeps it.
+    pub kept: bool,
 }
 
 /// Where a configuration conversation is.
@@ -210,6 +213,15 @@ struct ConfigOut {
     state: String,
     option: Option<RcOption>,
     error: String,
+}
+
+/// Whether option `name` holds a secret (`client_secret`, `token`,
+/// `pass`, `secret_access_key`, `service_account_credentials`…): its
+/// current value is never shown.
+fn secret_name(name: &str) -> bool {
+    ["secret", "token", "pass", "key", "credentials"]
+        .iter()
+        .any(|w| name.contains(w))
 }
 
 /// A failed call of rclone's remote control.
@@ -375,6 +387,10 @@ pub struct Rclone {
     /// The state of the password question asked last, by service: its
     /// answer is obscured.
     passwords: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The secret set already of the question asked last, by service
+    /// (state, value as rclone keeps it): given back for an empty answer,
+    /// never to the interface.
+    kept: std::sync::Mutex<std::collections::HashMap<String, (String, Secret)>>,
     oauth: Mutex<Option<Pending>>,
     generation: std::sync::atomic::AtomicU64,
 }
@@ -427,6 +443,7 @@ impl Rclone {
             daemon: Mutex::new(Daemon::default()),
             authorize_args: std::sync::Mutex::default(),
             passwords: std::sync::Mutex::default(),
+            kept: std::sync::Mutex::default(),
             oauth: Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
         })
@@ -653,6 +670,27 @@ impl Rclone {
         self.step(name, out).await
     }
 
+    /// Starts the conversation again for service `name`, configured
+    /// already: every question, its current value proposed (secrets kept
+    /// unless answered), the OAuth connection offered again at the end.
+    pub async fn edit(&self, name: &str) -> Result<Step, TargetError> {
+        check_name(name)?;
+        if self.remote_kind(name).await?.is_none() {
+            return Err(TargetError::not_found(name));
+        }
+        let out = self
+            .config_call(
+                "config/update",
+                &json!({
+                    "name": name,
+                    "parameters": {},
+                    "opt": { "nonInteractive": true, "noObscure": true, "all": true },
+                }),
+            )
+            .await?;
+        self.step(name, out).await
+    }
+
     /// Answers `result` to the question of `state` for service `name`.
     pub async fn answer(&self, name: &str, state: &str, result: &str) -> Result<Step, TargetError> {
         check_name(name)?;
@@ -662,6 +700,22 @@ impl Rclone {
         // A password is obscured here: rclone 1.60 keeps the answers of its
         // conversation as they are (`noObscure` asks the same of later
         // versions, which obscure them themselves).
+        // A secret set already, not answered: kept as it is (obscured
+        // already for a password).
+        let kept = if result.is_empty() {
+            self.kept
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(name)
+                .filter(|(s, _)| s == state)
+                .map(|(_, v)| v.expose().to_owned())
+        } else {
+            None
+        };
+        if let Some(value) = kept {
+            let out = self.update(name, state, &value).await?;
+            return self.step(name, out).await;
+        }
         let password = self
             .passwords
             .lock()
@@ -752,19 +806,33 @@ impl Rclone {
                 kind = QuestionKind::OAuth;
                 help = String::new();
             }
+            // Modified, rclone proposes the current values: a secret's is
+            // kept here, never shown.
+            let secret = o.is_password
+                || (matches!(kind, QuestionKind::Text | QuestionKind::Choice)
+                    && secret_name(&o.name));
+            let kept = secret && !o.default_str.is_empty();
+            {
+                let mut map = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+                if kept {
+                    map.insert(
+                        name.to_owned(),
+                        (c.state.clone(), Secret::new(o.default_str.clone())),
+                    );
+                } else {
+                    map.remove(name);
+                }
+            }
             Question {
                 name: o.name,
                 help,
                 kind,
-                default: if o.is_password {
-                    String::new()
-                } else {
-                    o.default_str
-                },
+                default: if secret { String::new() } else { o.default_str },
                 examples,
                 required: o.required,
                 exclusive: o.exclusive,
                 advanced: o.advanced,
+                kept,
             }
         });
         if let Some(q) = &question {
@@ -1027,6 +1095,108 @@ pub(crate) mod tests {
         }
         let remotes = format!("{:?}", rclone.remotes().await.expect("remotes"));
         assert!(!remotes.contains("pass"), "{remotes}");
+        // Modified: the current values proposed, the password kept (never
+        // shown) when not answered, another host taken.
+        let mut step = rclone.edit("nas").await.expect("edit");
+        let mut seen = Vec::new();
+        while let Some(q) = step.question.clone() {
+            assert!(seen.len() < 60, "too many questions");
+            assert!(!format!("{q:?}").contains(stored), "{q:?}");
+            let answer = match q.name.as_str() {
+                "host" => {
+                    assert_eq!(q.default, "nas.example.net");
+                    "nas2.example.net".to_owned()
+                }
+                "user" => {
+                    assert_eq!(q.default, "bob");
+                    q.default.clone()
+                }
+                "pass" => {
+                    assert!(q.kept && q.default.is_empty(), "{q:?}");
+                    String::new()
+                }
+                _ => q.default.clone(),
+            };
+            seen.push(q.name.clone());
+            step = rclone
+                .answer("nas", &step.state, &answer)
+                .await
+                .expect("answer");
+        }
+        assert!(step.done(), "{step:?}");
+        assert!(seen.contains(&"pass".to_owned()), "{seen:?}");
+        let file = std::fs::read_to_string(dir.path().join("rclone.ui.conf")).expect("conf");
+        assert!(file.contains("host = nas2.example.net"), "{file}");
+        assert!(file.contains(&format!("pass = {stored}")), "{file}");
+        assert_eq!(rclone.remotes().await.expect("remotes").len(), 1);
+        assert!(rclone.edit("absent").await.is_err());
+        rclone.stop().await;
+    }
+
+    #[tokio::test]
+    async fn drive_modified_keeps_its_secrets_and_offers_to_reconnect() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let Some(rclone) = daemon(dir.path()).await else {
+            return;
+        };
+        rclone
+            .config_call(
+                "config/create",
+                &json!({
+                    "name": "gd",
+                    "type": "drive",
+                    "parameters": {
+                        "client_id": "ID-PUBLIC",
+                        "client_secret": "SECRET-CS",
+                        "scope": "drive.file",
+                        "token": "{\"access_token\":\"SECRET-TOK\"}",
+                    },
+                    "opt": { "nonInteractive": true, "noObscure": true },
+                }),
+            )
+            .await
+            .expect("create");
+        let mut step = rclone.edit("gd").await.expect("edit");
+        let mut seen = Vec::new();
+        while let Some(q) = step.question.clone() {
+            assert!(
+                seen.len() < 120,
+                "too many questions: {seen:?} {:?}",
+                step.error
+            );
+            let shown = format!("{q:?}");
+            assert!(!shown.contains("SECRET"), "{shown}");
+            let answer = match q.name.as_str() {
+                "client_id" => {
+                    assert_eq!(q.default, "ID-PUBLIC");
+                    q.default.clone()
+                }
+                "client_secret" | "token" => {
+                    assert!(q.kept, "{q:?}");
+                    String::new()
+                }
+                // The advanced ones too, once (rclone asks again after
+                // them): the token is one.
+                "config_fs_advanced" => {
+                    (!seen.iter().any(|n| n == "config_fs_advanced")).to_string()
+                }
+                // Keep the connection.
+                "config_refresh_token" => "false".to_owned(),
+                _ => q.default.clone(),
+            };
+            seen.push(q.name.clone());
+            step = rclone
+                .answer("gd", &step.state, &answer)
+                .await
+                .expect("answer");
+        }
+        assert!(step.done(), "{step:?}");
+        for name in ["client_secret", "token", "config_refresh_token"] {
+            assert!(seen.iter().any(|n| n == name), "{name} not asked: {seen:?}");
+        }
+        let file = std::fs::read_to_string(dir.path().join("rclone.ui.conf")).expect("conf");
+        assert!(file.contains("client_secret = SECRET-CS"), "{file}");
+        assert!(file.contains("SECRET-TOK"), "{file}");
         rclone.stop().await;
     }
 

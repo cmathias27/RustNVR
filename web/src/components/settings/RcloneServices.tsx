@@ -1,4 +1,4 @@
-import { Cloud, ExternalLink, Plus, Trash2, Wifi, X } from 'lucide-react'
+import { Cloud, ExternalLink, Pencil, Plus, Trash2, Wifi, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { describeError } from '../../api/client'
 import {
@@ -6,6 +6,7 @@ import {
   cancelRcloneAuthorize,
   createRcloneRemote,
   deleteRcloneRemote,
+  editRcloneRemote,
   finishRcloneAuthorize,
   getRcloneProviders,
   startRcloneAuthorize,
@@ -121,8 +122,9 @@ function Answer({ q, value, onChange }: { q: RcloneQuestion; value: string; onCh
     <>
       <input
         className={inputCls}
-        type={q.kind === 'password' ? 'password' : 'text'}
-        autoComplete={q.kind === 'password' ? 'new-password' : 'off'}
+        type={q.kind === 'password' || q.kept ? 'password' : 'text'}
+        autoComplete={q.kind === 'password' || q.kept ? 'new-password' : 'off'}
+        placeholder={q.kept ? t('rclone.keptPlaceholder') : undefined}
         list={q.kind === 'choice' ? `rclone-${q.name}` : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -140,11 +142,14 @@ function Answer({ q, value, onChange }: { q: RcloneQuestion; value: string; onCh
   )
 }
 
-/** Adds a service: its name and type, then rclone's questions one by one; `onDone` gets its name. */
-export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDone: (name: string) => void; onCancel: () => void }) {
+/**
+ * Adds a service: its name and type, then rclone's questions one by one; `onDone` gets its name.
+ * With `edit`, modifies that service: the same questions, its current values proposed, secrets kept.
+ */
+export function AddService({ taken, edit, onDone, onCancel }: { taken: string[]; edit?: { name: string; type: string }; onDone: (name: string) => void; onCancel: () => void }) {
   const providers = useAsync(() => getRcloneProviders(), [])
-  const [name, setName] = useState('')
-  const [type, setType] = useState('')
+  const [name, setName] = useState(edit?.name ?? '')
+  const [type, setType] = useState(edit?.type ?? '')
   const [step, setStep] = useState<RcloneStep | null>(null)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
@@ -169,6 +174,12 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
     }
   }
   const start = () => run(async () => show(await createRcloneRemote(name, type)))
+  // Modified: its first question at once.
+  useEffect(() => {
+    if (edit) void run(async () => show(await editRcloneRemote(edit.name)))
+    // Once, when opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const answer = (result: string) => run(async () => {
     if (step) show(await answerRclone(name, step.state, result))
   })
@@ -176,7 +187,7 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
   const defaults = () =>
     run(async () => {
       let s = step
-      while (s && s.question && s.question.kind !== 'oauth' && !(s.question.required && s.question.default === '')) {
+      while (s && s.question && s.question.kind !== 'oauth' && !(s.question.required && s.question.default === '' && !s.question.kept)) {
         s = await answerRclone(name, s.state, s.question.default)
         if (s.error) break
       }
@@ -185,7 +196,8 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
   const cancel = () => {
     if (step) {
       void cancelRcloneAuthorize(name).catch(() => undefined)
-      void deleteRcloneRemote(name).catch(() => undefined)
+      // A new one half made goes; one modified stays.
+      if (!edit) void deleteRcloneRemote(name).catch(() => undefined)
     }
     onCancel()
   }
@@ -197,12 +209,16 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
   return (
     <div className="space-y-3 rounded-md border border-accent/40 bg-bg-2 p-3">
       <div className="flex items-center justify-between gap-2">
-        <h5 className="text-sm font-medium">{step ? t('rclone.configuring', { name }) : t('rclone.addTitle')}</h5>
+        <h5 className="text-sm font-medium">{edit ? t('rclone.editing', { name }) : step ? t('rclone.configuring', { name }) : t('rclone.addTitle')}</h5>
         <Button size="sm" variant="ghost" icon={<X className="size-3.5" />} onClick={cancel}>
           {t('rclone.cancel')}
         </Button>
       </div>
+      {edit && <p className="text-xs text-muted">{t('rclone.editIntro')}</p>}
       {!step ? (
+        edit ? (
+          <p className="text-sm text-muted">{t('common.loading')}</p>
+        ) : (
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">
             {t('rclone.name')}
@@ -227,6 +243,7 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
             </Button>
           </div>
         </div>
+        )
       ) : q && q.kind === 'oauth' ? (
         <OAuthStep name={name} type={type} step={step} onStep={show} />
       ) : q ? (
@@ -236,6 +253,7 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
             {q.required && <span className="ml-1 text-err">*</span>}
             {q.advanced && <span className="ml-2 rounded bg-line px-1.5 text-xs text-muted">{t('rclone.advanced')}</span>}
             <Answer q={q} value={value} onChange={setValue} />
+            {q.kept && <span className="mt-1 block text-xs text-muted">{t('rclone.keptHelp')}</span>}
           </label>
           {q.help && (
             <details open={!q.advanced} className="text-xs text-muted">
@@ -245,7 +263,7 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
           )}
           <p className="text-xs text-muted">{t('rclone.helpEnglish')}</p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="primary" disabledReason={q.required && value === '' ? t('rclone.required') : wait} onClick={() => void answer(value)}>
+            <Button size="sm" variant="primary" disabledReason={q.required && value === '' && !q.kept ? t('rclone.required') : wait} onClick={() => void answer(value)}>
               {t('rclone.next')}
             </Button>
             <Button size="sm" disabledReason={wait} onClick={() => void defaults()}>
@@ -262,6 +280,8 @@ export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDon
 /** Paramètres → Sauvegarde: the online services of rclone (Google Drive, OneDrive…). */
 export function RcloneServices({ view, onChanged }: { view: RcloneView; onChanged: () => void }) {
   const [adding, setAdding] = useState(false)
+  // The service being modified.
+  const [editing, setEditing] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<{ name: string; ok: boolean; text: string } | null>(null)
   const act = async (name: string, f: () => Promise<string>) => {
@@ -316,6 +336,9 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
                       <span className="font-medium">{r.name}</span> <span className="text-muted">({r.type})</span>
                     </div>
                     <div className="flex gap-2">
+                      <Button size="sm" icon={<Pencil className="size-3.5" />} disabledReason={wait ?? (editing ? t('backupSettings.pleaseWait') : null)} onClick={() => setEditing(r.name)}>
+                        {t('rclone.edit')}
+                      </Button>
                       <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={wait} onClick={() => void test(r.name)}>
                         {t('rclone.test')}
                       </Button>
@@ -325,6 +348,23 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
                     </div>
                   </div>
                   {message?.name === r.name && <p className={`mt-1 text-xs ${message.ok ? 'text-ok' : 'text-err'}`}>{message.text}</p>}
+                  {editing === r.name && (
+                    <div className="mt-2">
+                      <AddService
+                        taken={[]}
+                        edit={{ name: r.name, type: r.type }}
+                        onCancel={() => {
+                          setEditing(null)
+                          onChanged()
+                        }}
+                        onDone={() => {
+                          setEditing(null)
+                          onChanged()
+                          void test(r.name)
+                        }}
+                      />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

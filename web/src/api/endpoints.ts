@@ -502,6 +502,8 @@ export const getRcloneProviders = () => apiGet<RcloneProvider[]>('/rclone/provid
 export const createRcloneRemote = (name: string, type: string) => apiSend<RcloneStep>('POST', '/rclone/remotes', { name, type }, 70_000)
 export const answerRclone = (name: string, state: string, result: string) =>
   apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/answer`, { state, result }, 70_000)
+/** Modifies a service: its current values proposed, secrets kept, the connection offered again. */
+export const editRcloneRemote = (name: string) => apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/edit`, undefined, 70_000)
 export const deleteRcloneRemote = (name: string) => apiSend<RcloneView>('DELETE', rcloneRemote(name), undefined, 45_000)
 export const testRcloneRemote = (name: string) => apiSend<{ type: string; free_bytes: number | null }>('POST', `${rcloneRemote(name)}/test`, undefined, 70_000)
 export const startRcloneAuthorize = (name: string) => apiSend<{ url: string }>('POST', `${rcloneRemote(name)}/authorize`, undefined, 45_000)

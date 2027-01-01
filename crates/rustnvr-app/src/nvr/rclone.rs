@@ -113,6 +113,7 @@ fn step(s: Step) -> RcloneStep {
             required: q.required,
             exclusive: q.exclusive,
             advanced: q.advanced,
+            kept: q.kept,
         }),
         error: s.error,
         done,
@@ -173,6 +174,10 @@ pub(super) async fn create(
     let s = rclone(shared)?.create(name, kind).await.map_err(control)?;
     info!(remote = name, kind, "rclone service being configured");
     Ok(step(s))
+}
+
+pub(super) async fn edit(shared: &Shared, name: &str) -> Result<RcloneStep, ControlError> {
+    Ok(step(rclone(shared)?.edit(name).await.map_err(control)?))
 }
 
 pub(super) async fn answer(

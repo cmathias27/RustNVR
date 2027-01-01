@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.104 (fork, 2027-01-01)
+
+### Nouveautés
+- **Modifier un service en ligne** : « Modifier », à côté de Tester et Supprimer (Sauvegarde → Destinations), repose les questions de rclone avec les réglages actuels proposés. On peut ainsi changer le `client_id` de Google Drive ou reconnecter le compte (`config_refresh_token` : oui). Les secrets déjà enregistrés (mot de passe, `client_secret`, jeton) ne sont jamais affichés : laissés vides, ils sont gardés. Le service est testé à la fin.
+
 ## 2027.1.103 (fork, 2027-01-01)
 
 ### Corrections

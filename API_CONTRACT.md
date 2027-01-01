@@ -1743,6 +1743,14 @@ recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
   question (400 : nom refusé ou déjà pris, type inconnu). La conversation
   est celle de rclone (`config/create` puis `config/update` avec
   `nonInteractive`, `all`, `continue`), donc la même pour tous les services.
+- `POST /rclone/remotes/{nom}/edit` → `RcloneStep` : modifier un service
+  existant. Même conversation que la création (`config/update` de rclone,
+  toutes les questions), les valeurs actuelles proposées en `default` ; à
+  la fin, pour un service OAuth, `config_refresh_token` (oui : nouvelle
+  connexion). Un secret déjà renseigné (mot de passe, nom contenant
+  `secret`, `token`, `pass`, `key` ou `credentials`) n'est jamais renvoyé :
+  `kept` vrai, `default` vide, et une réponse vide le garde tel quel.
+  Annuler ne supprime pas le service ; les réponses déjà données restent.
 - `POST /rclone/remotes/{nom}/answer` `{ "state", "result" }` → `RcloneStep`.
   Une réponse à une question `password` est masquée par rclone
   (`core/obscure`) avant d'être écrite.

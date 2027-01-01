@@ -977,6 +977,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/rclone/remotes/{name}/answer", post(crate::rclone::answer))
         .route("/rclone/remotes/{name}/test", post(crate::rclone::test))
+        .route("/rclone/remotes/{name}/edit", post(crate::rclone::edit))
         .route(
             "/rclone/remotes/{name}/authorize",
             post(crate::rclone::authorize).delete(crate::rclone::authorize_cancel),
