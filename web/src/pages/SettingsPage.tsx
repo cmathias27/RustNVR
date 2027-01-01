@@ -16,7 +16,7 @@ import { WebhooksSettings } from '../components/settings/WebhooksSettings'
 import { SoundsSettings } from '../components/settings/SoundsSettings'
 import { PageHeader } from '../components/ui/Card'
 import { useCapability, useData, useIsDemo, useLive } from '../data/DataContext'
-import { formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
+import { formatBitrate, formatBytes, formatDuration, formatNumber, formatPercent } from '../lib/format'
 import type { SystemInfo } from '../types/api'
 import { useLocation } from '../lib/router'
 import { leave } from '../lib/unsaved'
@@ -462,11 +462,14 @@ function Section({ category }: { category: Category }) {
                 ? t('settings.serviceMemoryBytesOutOf', { service_memory_bytes: formatBytes(system.service_memory_bytes), service_memory_limit_bytes: formatBytes(system.service_memory_limit_bytes) })
                 : formatBytes(system.service_memory_bytes)}
           </SettingRow>
-          <SettingRow label={t('settings.rustNVRCPUWithFFmpeg')} help={t('settings.asAPercentageOfOne')}>
-            {system?.service_cpu_percent == null ? '—' : `${formatNumber(system.service_cpu_percent, 1)} %`}
+          <SettingRow label={t('settings.rustNVRCPUWithFFmpeg')} help={t('settings.cpuOfAllCores')}>
+            {ofAllCores(system?.service_cpu_percent, system?.cores)}
           </SettingRow>
-          <SettingRow label={t('settings.rustNVRProgramAlone')} help={t('settings.withoutTheFFmpegProcessesIt')}>
-            {`${formatBytes(system?.process_rss_bytes)} · ${system?.process_cpu_percent == null ? '—' : `${formatNumber(system.process_cpu_percent, 1)} %`}`}
+          <SettingRow label={t('settings.rustNVRProgramAlone')} help={t('settings.withoutTheFFmpegAllCores')}>
+            {`${formatBytes(system?.process_rss_bytes)} · ${ofAllCores(system?.process_cpu_percent, system?.cores)}`}
+          </SettingRow>
+          <SettingRow label={t('settings.network')} help={t('settings.networkHelp')}>
+            {system?.network ? `${system.network.interface} · ↓ ${formatBitrate(system.network.rx_kbps)} ↑ ${formatBitrate(system.network.tx_kbps)}` : '—'}
           </SettingRow>
           <SettingRow label={t('settings.machine')} help={t('settings.theWholeMachineUnderDocker')}>
             {`CPU ${formatPercent(system?.cpu_percent)} · RAM ${formatBytes(system?.memory_used_bytes)} / ${formatBytes(system?.memory_total_bytes)}`}
@@ -524,4 +527,10 @@ export function SettingsPage() {
       </div>
     </>
   )
+}
+
+/** A processor figure in % of one core, shown as a share of all the cores (100 % = the whole processor). */
+function ofAllCores(percentOfOne: number | null | undefined, cores: number | undefined): string {
+  if (percentOfOne == null) return '—'
+  return `${formatNumber(cores ? percentOfOne / cores : percentOfOne, 1)} %`
 }

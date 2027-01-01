@@ -9,6 +9,7 @@ import { useNow } from '../../hooks/useUi'
 import { useAuth } from '../../auth/AuthGate'
 import { Link, navigate } from '../../lib/router'
 import { Logo } from './Logo'
+import { NetworkIndicator } from './NetworkIndicator'
 import { WhatsNewButton } from '../whatsnew/WhatsNew'
 import { Button, IconButton } from '../ui/Button'
 import { Popover } from '../ui/Popover'
@@ -237,6 +238,7 @@ export function Topbar() {
               .join('\n')}
           />
         </dl>
+        <NetworkIndicator />
         <div className="flex items-center gap-2">
           <WhatsNewButton />
           <Notifications />
