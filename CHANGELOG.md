@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.102 (fork, 2027-01-01)
+
+### Changements
+- **Ajouter un service en ligne sans quitter l'assistant** : pour une sauvegarde « Service en ligne (rclone) », le bouton « Ajouter un service en ligne » sous le choix du service ouvre les questions de rclone (Google Drive, OneDrive… connexion comprise) directement dans l'assistant, et le service créé est choisi pour la sauvegarde. Avant, la liste restait vide tant qu'aucun service n'avait été ajouté dans l'onglet Destinations. Aucun changement du moteur ni de l'API.
+
 ## 2027.1.101 (fork, 2027-01-01)
 
 ### Nouveautés

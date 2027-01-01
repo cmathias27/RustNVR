@@ -140,8 +140,8 @@ function Answer({ q, value, onChange }: { q: RcloneQuestion; value: string; onCh
   )
 }
 
-/** Adds a service: its name and type, then rclone's questions one by one. */
-function AddService({ taken, onDone, onCancel }: { taken: string[]; onDone: () => void; onCancel: () => void }) {
+/** Adds a service: its name and type, then rclone's questions one by one; `onDone` gets its name. */
+export function AddService({ taken, onDone, onCancel }: { taken: string[]; onDone: (name: string) => void; onCancel: () => void }) {
   const providers = useAsync(() => getRcloneProviders(), [])
   const [name, setName] = useState('')
   const [type, setType] = useState('')
@@ -155,7 +155,7 @@ function AddService({ taken, onDone, onCancel }: { taken: string[]; onDone: () =
     if (s.question || !s.error) setStep(s)
     else setStep((prev) => (prev ? { ...prev, state: s.state } : s))
     setError(s.error)
-    if (s.done) onDone()
+    if (s.done) onDone(name)
   }
   const run = async (f: () => Promise<void>) => {
     setBusy(true)
