@@ -73,13 +73,13 @@ export function merge(log: ActivityLog, jobs: JobActivityLike[], rclone: RcloneL
 }
 
 /** A line of the feed: an entry of a job, or a line of rclone. */
-export type FeedLine = { at: number; job: string | null; entry: ActivityEntry | null; rclone: RcloneLine | null }
+export type FeedLine = { at: number; id: string; job: string | null; entry: ActivityEntry | null; rclone: RcloneLine | null }
 
 /** Every line, newest first. */
 export function feed(log: ActivityLog): FeedLine[] {
   const out: FeedLine[] = []
-  for (const j of Object.values(log.jobs)) for (const e of j.entries) out.push({ at: e.at_ms, job: j.name, entry: e, rclone: null })
-  for (const l of log.rclone) out.push({ at: l.at_ms, job: null, entry: null, rclone: l })
+  for (const [id, j] of Object.entries(log.jobs)) for (const e of j.entries) out.push({ at: e.at_ms, id: `job-${id}-${e.seq}`, job: j.name, entry: e, rclone: null })
+  for (const l of log.rclone) out.push({ at: l.at_ms, id: `rclone-${l.seq}`, job: null, entry: null, rclone: l })
   return out.sort((a, b) => b.at - a.at)
 }
 

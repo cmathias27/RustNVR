@@ -31,6 +31,9 @@ test('answers add up, a restart starts again', () => {
 test('the bell shows the last files and failed passes, newest first', () => {
   const log = merge(emptyLog(), [{ id: 'v', name: 'V', last_seq: 5, entries: [entry(1), entry(2, 'failed', 'réseau'), entry(3, 'pass_start'), entry(4, 'pass_end'), entry(5)] }], [], 0)
   assert.deepEqual(latest(log).map((l) => l.entry?.seq), [5, 2, 1])
+  // Two jobs of the same name: distinct lines.
+  const two = merge(emptyLog(), [{ id: 'a', name: 'X', last_seq: 1, entries: [entry(1)] }, { id: 'b', name: 'X', last_seq: 1, entries: [entry(1)] }], [], 0)
+  assert.equal(new Set(latest(two).map((l) => l.id)).size, 2)
 })
 
 test('percent of the current file', () => {

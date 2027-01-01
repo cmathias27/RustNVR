@@ -2,7 +2,7 @@
 //! the job, streamed to the target, recorded in the ledger once written.
 
 use super::rate::RateLimit;
-use crate::activity::{Activity, EntryKind, Item};
+use crate::activity::{Activity, Counter, EntryKind, Item};
 use crate::ledger::Ledger;
 use crate::target::{BODY_QUEUE, Body, PIECE, Target, TargetError};
 use crate::{BlobWriter, Encoding};
@@ -19,6 +19,8 @@ struct Request {
     local: PathBuf,
     enc: Encoding,
     out: mpsc::Sender<io::Result<Bytes>>,
+    /// Told the bytes of the file read (the « Activité » tab).
+    counter: Option<Counter>,
 }
 
 /// The thread of a job reading, compressing and encrypting files (disk
@@ -76,7 +78,12 @@ fn encode(req: &Request, rate: &Arc<RateLimit>) -> io::Result<()> {
     loop {
         match file.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => w.write_all(&buf[..n])?,
+            Ok(n) => {
+                w.write_all(&buf[..n])?;
+                if let Some(c) = &req.counter {
+                    c(n as u64);
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -105,12 +112,16 @@ impl Worker {
         Ok(Self { requests: tx })
     }
 
-    /// The content of `local` encoded with `enc`, as it is read.
-    pub fn encode(&self, local: PathBuf, enc: Encoding) -> Body {
+    /// The content of `local` encoded with `enc`, as it is read;
+    /// `counter` is told the bytes of `local` read.
+    pub fn encode(&self, local: PathBuf, enc: Encoding, counter: Option<Counter>) -> Body {
         let (out, body) = mpsc::channel(BODY_QUEUE);
-        if let Err(std::sync::mpsc::SendError(req)) =
-            self.requests.send(Request { local, enc, out })
-        {
+        if let Err(std::sync::mpsc::SendError(req)) = self.requests.send(Request {
+            local,
+            enc,
+            out,
+            counter,
+        }) {
             let _ = req
                 .out
                 .try_send(Err(io::Error::other("backup thread stopped")));
@@ -166,7 +177,7 @@ pub async fn send_file(
     let put = target
         .put(
             remote,
-            progress.count(worker.encode(local.to_owned(), enc.clone())),
+            worker.encode(local.to_owned(), enc.clone(), Some(progress.counter())),
         )
         .await;
     drop(progress);

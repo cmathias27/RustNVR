@@ -162,7 +162,7 @@ export function ActivityPanel() {
         ) : (
           <ul className="divide-y divide-line">
             {lines.map((l) => (
-              <Line key={`${l.job ?? 'rclone'}-${l.entry?.seq ?? l.rclone?.seq}`} line={l} camera={camera} />
+              <Line key={l.id} line={l} camera={camera} />
             ))}
           </ul>
         )}
@@ -193,7 +193,7 @@ export function BackupLatest() {
       )}
       <ul>
         {lines.map((l) => (
-          <Line key={`${l.job}-${l.entry?.seq}`} line={l} camera={camera} />
+          <Line key={l.id} line={l} camera={camera} />
         ))}
       </ul>
     </div>

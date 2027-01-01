@@ -60,7 +60,7 @@ pub enum EntryKind {
 /// One line of the activity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
-    /// Increasing number (from 1) of the entry in this job.
+    /// Increasing number of the entry in this job.
     pub seq: u64,
     /// When.
     pub at_ms: i64,
@@ -96,8 +96,10 @@ pub struct Current {
 /// The current file: its transfer number, what it shows, speed samples.
 type Transfer = (u64, Current, VecDeque<(Instant, u64)>);
 
-#[derive(Default)]
 struct State {
+    /// Number of the last entry; starts at the creation time (ms), so the
+    /// numbers of a new activity (RustNVR restarted, job recreated) are
+    /// above those of the old one.
     next: u64,
     entries: VecDeque<Entry>,
     current: Option<Transfer>,
@@ -105,9 +107,21 @@ struct State {
 }
 
 /// The activity of a job.
-#[derive(Default)]
 pub struct Activity {
     state: Mutex<State>,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                next: u64::try_from(now_ms()).unwrap_or(0),
+                entries: VecDeque::new(),
+                current: None,
+                transfer: 0,
+            }),
+        }
+    }
 }
 
 /// What [`Activity::snapshot`] gives.
@@ -121,9 +135,15 @@ pub struct Snapshot {
     pub last_seq: u64,
 }
 
-fn rate(samples: &VecDeque<(Instant, u64)>) -> u64 {
-    match (samples.front(), samples.back()) {
-        (Some(a), Some(b)) if b.0 > a.0 => ((b.1 - a.1) as f64 / (b.0 - a.0).as_secs_f64()) as u64,
+/// Speed from the oldest sample of the window to `now` (`done` bytes):
+/// falls when nothing goes (rclone waiting, link stalled).
+fn rate(samples: &VecDeque<(Instant, u64)>, now: Instant, done: u64) -> u64 {
+    let first = samples
+        .iter()
+        .find(|s| now - s.0 <= WINDOW)
+        .or(samples.back());
+    match first {
+        Some(a) if now > a.0 => ((done - a.1) as f64 / (now - a.0).as_secs_f64()) as u64,
         _ => 0,
     }
 }
@@ -205,7 +225,6 @@ impl Activity {
         while samples.len() > 2 && samples.front().is_some_and(|f| now - f.0 > WINDOW) {
             samples.pop_front();
         }
-        c.rate_bps = rate(samples);
     }
 
     /// The current file and the entries after `since`. A `since` beyond the
@@ -214,7 +233,10 @@ impl Activity {
         let s = self.lock();
         let since = if since > s.next { 0 } else { since };
         Snapshot {
-            current: s.current.as_ref().map(|(_, c, _)| c.clone()),
+            current: s.current.as_ref().map(|(_, c, samples)| Current {
+                rate_bps: rate(samples, Instant::now(), c.done_bytes),
+                ..c.clone()
+            }),
             entries: s
                 .entries
                 .iter()
@@ -232,7 +254,18 @@ pub struct Progress {
     id: u64,
 }
 
+/// Called with the bytes of the local file read for the target.
+pub type Counter = Arc<dyn Fn(u64) + Send + Sync>;
+
 impl Progress {
+    /// Counts the bytes of the local file as they are read for the target
+    /// (the same unit as the total).
+    pub fn counter(&self) -> Counter {
+        let activity = self.activity.clone();
+        let id = self.id;
+        Arc::new(move |n| activity.advance(id, n))
+    }
+
     /// `body`, counted as it goes to the target.
     pub fn count(&self, mut body: Body) -> Body {
         let (tx, rx) = mpsc::channel(BODY_QUEUE);
@@ -285,13 +318,43 @@ mod tests {
         }
         let all = a.snapshot(0);
         assert_eq!(all.entries.len(), KEPT);
-        assert_eq!(all.last_seq, (KEPT + 10) as u64);
-        assert_eq!(all.entries[0].seq, 11);
+        assert_eq!(all.entries[0].seq + KEPT as u64 - 1, all.last_seq);
         assert_eq!(all.entries[0].rate_bps, 2000);
         let after = a.snapshot(all.last_seq - 2);
         assert_eq!(after.entries.len(), 2);
         // Beyond the last: the server restarted, everything again.
         assert_eq!(a.snapshot(all.last_seq + 5).entries.len(), KEPT);
+    }
+
+    #[test]
+    fn counts_the_file_read_and_the_speed_falls_when_nothing_goes() {
+        let a = Arc::new(Activity::default());
+        let progress = a.begin(item(), 10);
+        let count = progress.counter();
+        std::thread::sleep(Duration::from_millis(300));
+        count(6);
+        let cur = a.snapshot(0).current.expect("test");
+        assert_eq!(cur.done_bytes, 6);
+        assert!(cur.rate_bps > 0);
+        // Nothing for longer than the window: no speed left.
+        let mut s = a.lock();
+        if let Some((_, _, samples)) = s.current.as_mut() {
+            for x in samples.iter_mut() {
+                x.0 -= WINDOW * 2;
+            }
+        }
+        drop(s);
+        assert_eq!(a.snapshot(0).current.expect("test").rate_bps, 0);
+    }
+
+    #[test]
+    fn a_new_activity_numbers_above_an_older_one() {
+        let old = Activity::default();
+        old.push(EntryKind::PassStart, None, 0, Duration::ZERO, None);
+        std::thread::sleep(Duration::from_millis(5));
+        let new = Activity::default();
+        new.push(EntryKind::PassStart, None, 0, Duration::ZERO, None);
+        assert!(new.snapshot(0).last_seq > old.snapshot(0).last_seq);
     }
 
     #[tokio::test]

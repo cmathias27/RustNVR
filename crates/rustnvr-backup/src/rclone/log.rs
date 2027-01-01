@@ -22,7 +22,7 @@ const SECRET_WORDS: [&str; 6] = [
 /// A line of rclone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LogLine {
-    /// Increasing number (from 1).
+    /// Increasing number.
     pub seq: u64,
     /// When RustNVR read it.
     pub at_ms: i64,
@@ -32,10 +32,19 @@ pub struct LogLine {
     pub text: String,
 }
 
-/// The last lines of rclone.
-#[derive(Default)]
+/// The last lines of rclone. Numbers start at the creation time (ms): a
+/// restarted RustNVR gives higher ones.
 pub struct Log {
     state: Mutex<(u64, VecDeque<LogLine>)>,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        let start = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
+        Self {
+            state: Mutex::new((start, VecDeque::new())),
+        }
+    }
 }
 
 /// `2027/01/01 14:05:00 NOTICE: text` → (`NOTICE`, `text`), masked when it
@@ -146,7 +155,8 @@ mod tests {
             log.push(&format!("NOTICE: ligne {i}"));
         }
         let (all, last) = log.since(0);
-        assert_eq!((all.len(), last), (KEPT, (KEPT + 5) as u64));
+        assert_eq!(all.len(), KEPT);
+        assert_eq!(all[0].seq + KEPT as u64 - 1, last);
         assert_eq!(log.since(last - 1).0.len(), 1);
         assert_eq!(log.since(last + 3).0.len(), KEPT);
     }
