@@ -84,8 +84,8 @@
   "backupJobs.rate": "Rate: {rate}/s",
   "backupJobs.rcloneAbsent": "rclone is not installed on the server: online services are unavailable.",
   "backupJobs.rcloneChoose": "Choose the online service.",
-  "backupJobs.rcloneHelp": "Services are added in the Destinations tab.",
-  "backupJobs.rcloneNone": "No online service yet: add one in the Destinations tab, then come back.",
+  "backupJobs.rcloneHelp": "Services are also managed in the Destinations tab.",
+  "backupJobs.rcloneNone": "No online service yet: add one here (Google Drive, OneDrive…), it will be chosen for this backup.",
   "backupJobs.rclonePath": "Folder in it (empty: its root)",
   "backupJobs.rclonePathRule": "Folder refused: relative, without « .. » nor « : ».",
   "backupJobs.rcloneService": "Online service",
@@ -3065,5 +3065,6 @@
   "rclone.installRequested": "Installation of rclone asked, waiting for the system…",
   "rclone.installRunning": "Installing rclone…",
   "rclone.installFailed": "The installation of rclone failed:",
-  "rclone.installDoneNotFound": "rclone was installed, but RustNVR does not find it (RUSTNVR_RCLONE?) or it is too old."
+  "rclone.installDoneNotFound": "rclone was installed, but RustNVR does not find it (RUSTNVR_RCLONE?) or it is too old.",
+  "backupJobs.rcloneAdd": "Add an online service"
 }

@@ -84,8 +84,8 @@
   "backupJobs.rate": "Débit : {rate}/s",
   "backupJobs.rcloneAbsent": "rclone n'est pas installé sur le serveur : les services en ligne ne sont pas disponibles.",
   "backupJobs.rcloneChoose": "Choisissez le service en ligne.",
-  "backupJobs.rcloneHelp": "Les services s'ajoutent dans l'onglet Destinations.",
-  "backupJobs.rcloneNone": "Pas encore de service en ligne : ajoutez-en un dans l'onglet Destinations, puis revenez.",
+  "backupJobs.rcloneHelp": "Les services se gèrent aussi dans l'onglet Destinations.",
+  "backupJobs.rcloneNone": "Pas encore de service en ligne : ajoutez-en un ici (Google Drive, OneDrive…), il sera choisi pour cette sauvegarde.",
   "backupJobs.rclonePath": "Dossier (vide : la racine)",
   "backupJobs.rclonePathRule": "Dossier refusé : relatif, sans « .. » ni « : ».",
   "backupJobs.rcloneService": "Service en ligne",
@@ -3065,5 +3065,6 @@
   "rclone.installRequested": "Installation de rclone demandée, en attente du système…",
   "rclone.installRunning": "Installation de rclone…",
   "rclone.installFailed": "L'installation de rclone a échoué :",
-  "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?) ou il est trop ancien."
+  "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?) ou il est trop ancien.",
+  "backupJobs.rcloneAdd": "Ajouter un service en ligne"
 }

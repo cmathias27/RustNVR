@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, Save, Wifi, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Plus, Save, Wifi, X } from 'lucide-react'
 import { useState } from 'react'
 import { describeError } from '../../api/client'
 import { createBackupJob, testBackupJob, updateBackupJob } from '../../api/endpoints'
@@ -9,6 +9,7 @@ import { keepText, whatText, whenText } from '../backup/words'
 import { AdvancedFold } from '../ui/AdvancedFold'
 import { Button } from '../ui/Button'
 import { RcloneInstall } from './RcloneInstall'
+import { AddService } from './RcloneServices'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 const checkCls = 'size-4 accent-accent'
@@ -245,6 +246,8 @@ export function TargetFields({
 }) {
   // rclone absent: the choice stays visible, off, with why.
   const rcloneOff = !remotes.available ? t('backupJobs.rcloneAbsent') : null
+  // A service added from here, without leaving the editor for Destinations.
+  const [adding, setAdding] = useState(false)
   const kinds: [TargetDraft['kind'], string, string][] = [
     ['folder', t('backupJobs.kindFolder'), t('backupWizard.kindFolderHelp')],
     ['rclone', t('backupJobs.kindRclone'), rcloneOff ?? t('backupWizard.kindRcloneHelp')],
@@ -285,7 +288,31 @@ export function TargetFields({
               {t('backupJobs.rclonePath')}
               <input className={inputCls} value={d.rclonePath} placeholder="RustNVR" onChange={(e) => set('rclonePath', e.target.value)} />
             </label>
-            <p className="text-xs text-muted sm:col-span-2">{remotes.names.length === 0 ? t('backupJobs.rcloneNone') : t('backupJobs.rcloneHelp')}</p>
+            <div className="sm:col-span-2">
+              {adding ? (
+                <AddService
+                  taken={remotes.names}
+                  onCancel={() => {
+                    setAdding(false)
+                    remotes.refresh?.()
+                  }}
+                  onDone={(name) => {
+                    setAdding(false)
+                    set('rcloneRemote', name)
+                    remotes.refresh?.()
+                  }}
+                />
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted">{remotes.names.length === 0 ? t('backupJobs.rcloneNone') : t('backupJobs.rcloneHelp')}</p>
+                  {remotes.refresh && (
+                    <Button size="sm" variant={remotes.names.length === 0 ? 'primary' : 'secondary'} icon={<Plus className="size-3.5" />} onClick={() => setAdding(true)}>
+                      {t('backupJobs.rcloneAdd')}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         ) : d.kind === 'rustnvr' ? (
           <div className="grid gap-3 sm:grid-cols-2">
