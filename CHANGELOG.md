@@ -5,6 +5,12 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.107 (fork, 2027-01-01)
+
+### Changements
+- **Débits en Mo/s** : la carte réseau (barre des tâches, sa bulle, Paramètres → Système, Statistiques) et les caméras (cartes, page Caméras, fiche, Statistiques) affichent leur débit en octets par seconde (Ko/s, Mo/s ; 1 Mo/s ≈ 8 Mbit/s), comme les tailles et la sauvegarde. Les réglages de débit (encodage USB, conversion H.264) restent en kbit/s.
+- **Statistiques → Débit des caméras** : une courbe par caméra en plus du total, chacune à afficher ou masquer d'un clic.
+
 ## 2027.1.106 (fork, 2027-01-01)
 
 ### Nouveautés
