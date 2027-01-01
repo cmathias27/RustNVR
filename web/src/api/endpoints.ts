@@ -496,6 +496,8 @@ export const closeRestore = () => apiSend<RestoreState>('POST', '/restore/close'
 // Online services of rclone (administrators): rclone answers within its 30 s.
 const rcloneRemote = (name: string) => `/rclone/remotes/${encodeURIComponent(name)}`
 export const getRclone = () => apiGet<RcloneView>('/rclone', 45_000)
+/** Asks root to install rclone (installation made by install.sh): `GET /rclone` follows it. */
+export const installRclone = () => apiSend<RcloneView>('POST', '/rclone/install', undefined, 45_000)
 export const getRcloneProviders = () => apiGet<RcloneProvider[]>('/rclone/providers', 45_000)
 export const createRcloneRemote = (name: string, type: string) => apiSend<RcloneStep>('POST', '/rclone/remotes', { name, type }, 70_000)
 export const answerRclone = (name: string, state: string, result: string) =>

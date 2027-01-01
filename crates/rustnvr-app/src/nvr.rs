@@ -608,8 +608,9 @@ struct Shared {
     /// The backup opened for a restore.
     restores: restore::Restores,
     backup_jobs: backup_jobs::BackupJobs,
-    /// rclone (online services), or why it cannot be used.
-    rclone: Result<Arc<rustnvr_backup::Rclone>, String>,
+    /// rclone (online services), or why it cannot be used; found again
+    /// once installed ([`rclone::current`]).
+    rclone: std::sync::RwLock<Result<Arc<rustnvr_backup::Rclone>, String>>,
     /// The receiver of the backups of other RustNVR.
     vault: vault::Vault,
     /// Automatic backups of the configuration.
@@ -995,7 +996,7 @@ impl Nvr {
             config_file: config.config_file.clone(),
             // First: it may take the automatic backup over.
             backup_jobs: backup_jobs::BackupJobs::load(config.config_file.as_deref()),
-            rclone: rclone::detect(config.config_file.as_deref()).await,
+            rclone: std::sync::RwLock::new(rclone::detect(config.config_file.as_deref()).await),
             restores: restore::Restores::default(),
             vault: vault::Vault::load(config.config_file.as_deref(), &data_dir),
             auto_backup: autobackup::AutoBackups::load(config.config_file.as_deref()),
@@ -1155,7 +1156,7 @@ impl Nvr {
         }
         restream::stop(&self.shared).await;
         self.shared.engine.cancel.cancel();
-        if let Ok(r) = &self.shared.rclone {
+        if let Ok(r) = rclone::current(&self.shared) {
             r.stop().await;
         }
         let running: Vec<CameraRuntime> = self
@@ -2879,7 +2880,7 @@ async fn start_web(
         }
     }
     state.set_ffmpeg_available(shared.ffmpeg_ok);
-    state.set_rclone_available(shared.rclone.is_ok());
+    state.set_rclone_available(rclone::current(shared).is_ok());
     state.set_trusted_proxies(web.proxies().map_err(anyhow::Error::msg)?);
     if let Some(dir) = shared.lang_dir() {
         state.set_lang_dir(dir);

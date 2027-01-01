@@ -969,6 +969,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         .route("/restore/close", post(crate::restore::close))
         .route("/rclone", get(crate::rclone::view))
         .route("/rclone/providers", get(crate::rclone::providers))
+        .route("/rclone/install", post(crate::rclone::install))
         .route("/rclone/remotes", post(crate::rclone::create))
         .route(
             "/rclone/remotes/{name}",

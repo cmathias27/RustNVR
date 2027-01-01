@@ -4,10 +4,11 @@ import { describeError } from '../../api/client'
 import { createBackupJob, testBackupJob, updateBackupJob } from '../../api/endpoints'
 import { WIZARD_STEPS, firstBlockedStep, type WizardStep } from '../../lib/backup'
 import { t } from '../../lib/i18n'
-import type { BackupCompression, BackupJob, BackupJobView, BackupRetention, BackupsView, BackupTarget } from '../../types/api'
+import type { BackupCompression, BackupJob, BackupJobView, BackupRetention, BackupsView, BackupTarget, RcloneView } from '../../types/api'
 import { keepText, whatText, whenText } from '../backup/words'
 import { AdvancedFold } from '../ui/AdvancedFold'
 import { Button } from '../ui/Button'
+import { RcloneInstall } from './RcloneInstall'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
 const checkCls = 'size-4 accent-accent'
@@ -38,6 +39,9 @@ export interface TargetDraft {
 export interface RcloneChoice {
   available: boolean
   names: string[]
+  /** `GET /rclone` and how to read it again: rclone absent, it can be installed from the editor. */
+  view?: RcloneView | null
+  refresh?: () => void
 }
 
 /** Same rule as the server (`valid_rclone_path`): relative, plain. */
@@ -263,6 +267,7 @@ export function TargetFields({
           ))}
         </div>
         {d.legacy && <p className="text-xs text-muted">{t('backupWizard.legacy')}</p>}
+        {rcloneOff && remotes.view && remotes.refresh && <RcloneInstall view={remotes.view} onChanged={remotes.refresh} compact />}
         {d.kind === 'rclone' ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">

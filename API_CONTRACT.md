@@ -1703,8 +1703,10 @@ est en erreur avec la raison.
 ### `/api/v1/rclone` : services en ligne (rclone)
 
 Administrateurs seulement ; `capabilities.rclone` vrai quand `rclone
-version` marche au démarrage (programme `RUSTNVR_RCLONE` ou `rclone` du
-`PATH`) et que RustNVR a un fichier de configuration. RustNVR lance un seul
+version` marche (programme `RUSTNVR_RCLONE` ou `rclone` du `PATH`) et que
+RustNVR a un fichier de configuration. Absent au démarrage, rclone est
+cherché à nouveau à chaque `GET /rclone` : installé depuis l'interface ou à
+la main, il sert sans redémarrer (et `capabilities.rclone` passe à vrai). RustNVR lance un seul
 `rclone rcd` à la première utilisation (`127.0.0.1`, port libre,
 utilisateur et mot de passe aléatoires passés par l'environnement, `nice`
 10), avec `RCLONE_CONFIG=<dossier de config.toml>/rclone.ui.conf` (0600,
@@ -1713,8 +1715,28 @@ plus une fois par minute), arrêté avec RustNVR ; sa sortie n'est jamais
 recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
 
 - `GET /rclone` → `{ "available": true, "problem": null, "remotes": [{
-  "name": "gdrive", "type": "drive" }] }` (`available` faux et `problem` :
-  rclone absent ; `problem` seul : rclone ne démarre pas).
+  "name": "gdrive", "type": "drive" }], "install": { "can_install": false,
+  "state": null } }` (`available` faux et `problem` : rclone absent ;
+  `problem` seul : rclone ne démarre pas). `install.can_install` : rclone
+  peut être installé d'ici (installation faite par `install.sh`, unité
+  `rustnvr-rclone.path` présente ; jamais sous Docker, dont l'image a
+  rclone) ; `install.state` : la dernière installation demandée, même forme
+  que `install_state` de `GET /updates` (`requested`, `running`, `done`,
+  `failed` avec la fin de la sortie dans `message` ; `version` toujours
+  nul). `DELETE /rclone/remotes/{nom}` renvoie la même vue.
+- `POST /rclone/install` → 202 et la vue : RustNVR, sans droits root, écrit
+  seulement `/var/lib/rustnvr/rclone-request` (contenu ignoré) ;
+  `rustnvr-rclone.path` lance alors, en root, `rustnvr-update
+  --install-rclone`, qui installe le paquet `rclone` du système (`apt-get`)
+  et rien d'autre ; état et sortie dans `/var/lib/rustnvr-update`
+  (`rclone-status`, `rclone-log`), que RustNVR lit sans pouvoir l'écrire.
+  400 hors `install.sh` (ou unité non activée), 409 si rclone marche déjà
+  ou si une installation est en cours. Une demande que root n'a pas prise
+  en 2 min, ou une installation encore `running` après 15 min, est
+  renvoyée `failed` (message en clair) et peut être redemandée. rclone plus
+  ancien que 1.56 (Debian 11, Ubuntu 22.04) : refusé par la détection et
+  par le script (`failed`, lien vers https://rclone.org/install/). Refusé
+  aux jetons d'API.
 - `GET /rclone/providers` → `[{ "name": "drive", "description": "Google
   Drive" }, …]` (tous les types que connaît rclone, triés).
 - `POST /rclone/remotes` `{ "name", "type" }` → `RcloneStep` : la première

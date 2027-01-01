@@ -3056,5 +3056,14 @@
   "unsaved.title": "Changements non enregistrés",
   "unsaved.message": "Des réglages ont été changés sans être enregistrés. Quitter quand même ? Ces changements seront perdus.",
   "unsaved.leave": "Quitter sans enregistrer",
-  "unsaved.stay": "Rester"
+  "unsaved.stay": "Rester",
+  "rclone.install": "Installer rclone",
+  "rclone.installRetry": "Réessayer",
+  "rclone.installHelp": "RustNVR demande au système d'installer le paquet rclone (quelques minutes, accès à Internet nécessaire). Sans redémarrage : les services en ligne sont disponibles juste après.",
+  "rclone.installByHand": "Installez-le sur le serveur, en root, puis vérifiez à nouveau :",
+  "rclone.checkAgain": "Vérifier à nouveau",
+  "rclone.installRequested": "Installation de rclone demandée, en attente du système…",
+  "rclone.installRunning": "Installation de rclone…",
+  "rclone.installFailed": "L'installation de rclone a échoué :",
+  "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?) ou il est trop ancien."
 }

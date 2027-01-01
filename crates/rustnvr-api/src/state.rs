@@ -216,7 +216,8 @@ pub struct ApiState {
     timelapse_jobs: Mutex<HashMap<(String, String), crate::timelapse::Job>>,
     /// Whether FFmpeg could be started (snapshots and motion detection need it).
     pub(crate) ffmpeg_available: OnceLock<bool>,
-    pub(crate) rclone_available: OnceLock<bool>,
+    /// Whether rclone works (found again once installed from the interface).
+    pub(crate) rclone_available: std::sync::atomic::AtomicBool,
     /// Object recognition provider, when one is configured.
     pub(crate) ai_provider: RwLock<Option<String>>,
     /// Last check for new versions.
@@ -322,7 +323,7 @@ impl ApiState {
             journeys: RwLock::new(rustnvr_core::journey::JourneySettings::default()),
             timelapse_jobs: Mutex::new(HashMap::new()),
             ffmpeg_available: OnceLock::new(),
-            rclone_available: OnceLock::new(),
+            rclone_available: std::sync::atomic::AtomicBool::new(false),
             ai_provider: RwLock::new(None),
             updates: RwLock::new(crate::dto::UpdateStatus {
                 current: rustnvr_core::release_version().to_owned(),
@@ -668,7 +669,8 @@ impl ApiState {
 
     /// Records whether rclone works (backups to online services).
     pub fn set_rclone_available(&self, available: bool) {
-        let _ = self.rclone_available.set(available);
+        self.rclone_available
+            .store(available, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Records the result of a check for new versions.
@@ -781,7 +783,8 @@ impl ApiState {
     }
 
     pub(crate) fn rclone_ok(&self) -> bool {
-        self.rclone_available.get().copied().unwrap_or(false)
+        self.rclone_available
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn ffmpeg_ok(&self) -> bool {

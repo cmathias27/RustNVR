@@ -16,6 +16,7 @@ import { formatBytes } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import type { RcloneQuestion, RcloneStep, RcloneView } from '../../types/api'
 import { Button } from '../ui/Button'
+import { RcloneInstall } from './RcloneInstall'
 import { ConfirmDialog } from '../ui/Modal'
 
 const inputCls = 'mt-1 h-9 w-full rounded-md border border-line bg-bg-2 px-3 text-sm text-fg outline-none focus:border-accent disabled:opacity-60'
@@ -300,7 +301,7 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
         <p className="text-xs text-muted">{t('rclone.intro')}</p>
       </div>
       {!view.available ? (
-        <p className="text-sm text-muted">{view.problem ?? t('rclone.absent')}</p>
+        <RcloneInstall view={view} onChanged={onChanged} />
       ) : (
         <>
           {view.problem && <p className="text-sm text-err">{view.problem}</p>}
