@@ -4,6 +4,7 @@
 
 import { API_BASE, apiGet, apiGetFile, apiSend, apiSendForFile, apiUpload } from './client'
 import type {
+  BackupActivityView,
   Languages,
   TalkState,
   Sound,
@@ -474,6 +475,8 @@ export const runAutoBackup = () => apiSend<AutoBackupRun>('POST', '/backup/auto/
 // Backup jobs: a share may take a moment to answer.
 const job = (id: string) => `/backups/jobs/${encodeURIComponent(id)}`
 export const getBackups = () => apiGet<BackupsView>('/backups', 70_000)
+export const getBackupActivity = (since: string, rclone: number) =>
+  apiGet<BackupActivityView>(`/backups/activity?since=${encodeURIComponent(since)}&rclone=${rclone}`, 10_000)
 export const setBackupSettings = (origin: string, passphrase?: string) =>
   apiSend<BackupsView>('PUT', '/backups/settings', { origin, ...(passphrase ? { passphrase } : {}) }, 70_000)
 export const createBackupJob = (input: BackupJob) => apiSend<BackupsView>('POST', '/backups/jobs', input, 70_000)

@@ -40,7 +40,10 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   configuration est devenue une tâche de sauvegarde comme les autres.
 - Sauvegardes des enregistrements, images, base et configuration (page
   **Sauvegarde** du menu, et son icône en mode Bureau ; état global en
-  haut, une carte par tâche, assistant en cinq étapes Quoi → Où → Quand →
+  haut, une carte par tâche, onglet **Activité** façon Cloud Sync : fichier
+  en cours avec sa progression et son débit, derniers fichiers envoyés ou
+  en échec, messages de rclone ; les 3 dernières lignes aussi dans la
+  cloche des notifications ; assistant en cinq étapes Quoi → Où → Quand →
   Conservation → Résumé) vers un disque, un partage ou un stockage
   compatible S3 : instantanées ou programmées, chiffrées (clé de secours
   imprimable), compressées au choix, qui suivent la rétention du serveur ou

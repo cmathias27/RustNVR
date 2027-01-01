@@ -421,6 +421,13 @@ pub trait NvrControl: Send + Sync {
         &self,
         passphrase: String,
     ) -> BoxFuture<'_, Result<BackupRecovery, ControlError>>;
+    /// What the backup jobs and rclone are doing: entries after `since`
+    /// (per job) and lines of rclone after `rclone_since`.
+    fn backup_activity(
+        &self,
+        since: std::collections::HashMap<String, u64>,
+        rclone_since: u64,
+    ) -> BoxFuture<'_, Result<BackupActivityView, ControlError>>;
     /// Reads a few files of a backup job back now.
     fn verify_backup_job(&self, id: String) -> BoxFuture<'_, Result<BackupsView, ControlError>>;
     /// Opens a backup (of a job, or described) for a restore: what it
@@ -1154,6 +1161,98 @@ pub struct AutoBackupView {
     /// When the next one is due (milliseconds since the Unix epoch), while
     /// enabled.
     pub next_ms: Option<i64>,
+}
+
+/// A file of a backup, as the interface names it.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityItem {
+    /// `video`, `image`, `events`, `database` or `config`.
+    pub what: String,
+    /// Camera identifier.
+    pub camera: Option<String>,
+    /// Local name.
+    pub name: String,
+}
+
+/// A line of the activity of a job.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityEntry {
+    /// Increasing number in the job.
+    pub seq: u64,
+    /// When.
+    pub at_ms: i64,
+    /// `sent`, `failed`, `pass_start` or `pass_end`.
+    pub kind: String,
+    /// The file (`sent`, `failed`).
+    pub item: Option<BackupActivityItem>,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Duration.
+    pub ms: u64,
+    /// Mean speed (bytes per second).
+    pub rate_bps: u64,
+    /// Error (French).
+    pub message: Option<String>,
+}
+
+/// The file being sent.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityCurrent {
+    /// The file.
+    pub item: BackupActivityItem,
+    /// Bytes handed to the target.
+    pub done_bytes: u64,
+    /// Size of the local file.
+    pub total_bytes: u64,
+    /// Speed over the last seconds (bytes per second).
+    pub rate_bps: u64,
+    /// When it started.
+    pub started_ms: i64,
+}
+
+/// The activity of one job.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupJobActivity {
+    /// Job identifier.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// A pass is running.
+    pub running: bool,
+    /// Files waiting after the last full pass, and their size.
+    pub pending_files: u64,
+    /// Their size.
+    pub pending_bytes: u64,
+    /// The file being sent.
+    pub current: Option<BackupActivityCurrent>,
+    /// Entries after `since`, oldest first.
+    pub entries: Vec<BackupActivityEntry>,
+    /// Number of the last entry (0: none).
+    pub last_seq: u64,
+}
+
+/// A line written by rclone.
+#[derive(Clone, Debug, Serialize)]
+pub struct RcloneLogLine {
+    /// Increasing number.
+    pub seq: u64,
+    /// When.
+    pub at_ms: i64,
+    /// `ERROR`, `NOTICE`, `INFO`…
+    pub level: String,
+    /// What rclone says.
+    pub text: String,
+}
+
+/// `GET /api/v1/backups/activity`.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupActivityView {
+    /// The jobs.
+    pub jobs: Vec<BackupJobActivity>,
+    /// Lines of rclone after `rclone_since`.
+    pub rclone: Vec<RcloneLogLine>,
+    /// Number of the last line of rclone (0: none).
+    pub rclone_last: u64,
 }
 
 /// The backup jobs (`GET /api/v1/backups`).

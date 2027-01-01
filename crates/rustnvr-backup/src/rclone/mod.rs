@@ -17,10 +17,13 @@
 //! (`config_is_local` = false) and asks for a token, which RustNVR gets by
 //! running `rclone authorize` itself.
 
+mod log;
 pub mod oauth;
 mod target;
 
 pub use target::RcloneTarget;
+
+pub use log::{Log, LogLine};
 
 use crate::target::TargetError;
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -414,6 +417,8 @@ pub struct Rclone {
     kept: std::sync::Mutex<std::collections::HashMap<(String, String), Secret>>,
     oauth: Mutex<Option<Pending>>,
     generation: std::sync::atomic::AtomicU64,
+    /// What the daemon writes.
+    log: std::sync::Arc<Log>,
 }
 
 impl std::fmt::Debug for Rclone {
@@ -467,7 +472,14 @@ impl Rclone {
             kept: std::sync::Mutex::default(),
             oauth: Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
+            log: std::sync::Arc::default(),
         })
+    }
+
+    /// The last lines of the daemon after `since`, and the number of the
+    /// last one.
+    pub fn log_since(&self, since: u64) -> (Vec<LogLine>, u64) {
+        self.log.since(since)
     }
 
     /// The rclone program.
@@ -554,16 +566,35 @@ impl Rclone {
         cmd.arg("rcd")
             .arg(format!("--rc-addr=127.0.0.1:{port}"))
             .arg("--rc-serve")
+            // Retries, limits of the service and a line of statistics,
+            // shown in the « Activité » tab.
+            .arg("--log-level=INFO")
+            .arg("--stats=30s")
+            .arg("--stats-one-line")
             .env("RCLONE_RC_USER", &user)
             .env("RCLONE_RC_PASS", pass.expose())
             .env("RCLONE_CONFIG", &self.config_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd
             .spawn()
             .map_err(|e| TargetError::unavailable(format!("rclone ne démarre pas : {e}")))?;
+        if let Some(stderr) = child.stderr.take() {
+            let log = self.log.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt as _;
+                // Read to the end (a full pipe would stop rclone), bytes
+                // that are not UTF-8 included.
+                let mut reader = tokio::io::BufReader::new(stderr);
+                let mut line = Vec::new();
+                while matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                    log.push(&String::from_utf8_lossy(&line));
+                    line.clear();
+                }
+            });
+        }
         let base = url::Url::parse(&format!("http://127.0.0.1:{port}/"))
             .map_err(|_| TargetError::other("rclone : adresse"))?;
         let client = Client {

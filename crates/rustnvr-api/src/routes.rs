@@ -937,6 +937,7 @@ pub fn router(state: Arc<ApiState>, static_dir: &FsPath) -> Router {
         )
         .route("/backup/auto/run", post(crate::backup::run_auto))
         .route("/backups", get(crate::backup::jobs))
+        .route("/backups/activity", get(crate::backup::activity))
         .route(
             "/backups/settings",
             axum::routing::put(crate::backup::set_settings),

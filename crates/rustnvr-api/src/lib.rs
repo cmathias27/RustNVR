@@ -55,15 +55,16 @@ mod ws;
 
 pub use control::{
     AiModelView, AiProbeInput, AiProbeResult, AiTestObject, AiTestResult, AiView, AutoBackupFile,
-    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupCamera, BackupFile, BackupJobStatus,
-    BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView, CameraInput,
-    CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError, CoralView,
-    DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
-    RcloneAuthorize, RcloneExample, RcloneProvider, RcloneQuestion, RcloneRemote, RcloneStep,
-    RcloneTest, RcloneView, ReplayPicture, ReplayResult, RestoreCamera, RestoreCatalog, RestoreDay,
-    RestoreFile, RestoreImages, RestoreOpenInput, RestoreProgress, RestoreRunInput, RestoreState,
-    RestoreVideos, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView, SpeechStatus,
-    StreamInput, VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView,
+    AutoBackupInput, AutoBackupRun, AutoBackupView, BackupActivityCurrent, BackupActivityEntry,
+    BackupActivityItem, BackupActivityView, BackupCamera, BackupFile, BackupJobActivity,
+    BackupJobStatus, BackupJobView, BackupPreview, BackupRecovery, BackupRestored, BackupsView,
+    CameraInput, CaptureDay, CapturePicture, CaptureSelection, CapturesSelected, ControlError,
+    CoralView, DestinationInput, IntelChipView, MqttInput, MqttView, NvidiaCardView, NvrControl,
+    RcloneAuthorize, RcloneExample, RcloneLogLine, RcloneProvider, RcloneQuestion, RcloneRemote,
+    RcloneStep, RcloneTest, RcloneView, ReplayPicture, ReplayResult, RestoreCamera, RestoreCatalog,
+    RestoreDay, RestoreFile, RestoreImages, RestoreOpenInput, RestoreProgress, RestoreRunInput,
+    RestoreState, RestoreVideos, RestreamInput, RestreamView, Rule321, SettingsInput, SettingsView,
+    SpeechStatus, StreamInput, VaultCode, VaultInput, VaultOriginInput, VaultOriginView, VaultView,
     VisionModelsInput, VisionModelsView, WebhookTestResult,
 };
 pub use event_clips::EVENT_CLIPS_DIR;
