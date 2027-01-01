@@ -10,13 +10,14 @@ import { useGlobalStatus } from '../../hooks/useSystemStatus'
 import { useMediaQuery, useNow } from '../../hooks/useUi'
 import { BASE_PATH } from '../../lib/build'
 import { SPARE_PATH, readMessage, tellWindow, useDesktopChoice, windowOf, type ToDesktop } from '../../lib/desktop'
-import { formatBitrate, formatBytes, formatDate, formatPercent, formatTime } from '../../lib/format'
+import { formatBytes, formatDate, formatPercent, formatTime } from '../../lib/format'
 import { t } from '../../lib/i18n'
 import { navigate, setOpener, useLocation } from '../../lib/router'
 import type { NvrEvent } from '../../types/api'
 import { EventRow } from '../events/EventCard'
 import { Banners } from '../layout/AppLayout'
 import { Logo } from '../layout/Logo'
+import { NetworkIndicator } from '../layout/NetworkIndicator'
 import { NAV_GROUPS, navItems, pageEntry } from '../layout/nav'
 import { Toaster } from '../ui/Toaster'
 import { Notifications, PILL, PILL_DOT, Profile } from '../layout/Topbar'
@@ -316,7 +317,6 @@ function TopBar({
   const system = useLive((s) => s.system)
   const now = useNow(1000)
   const [, setDesktop] = useDesktopChoice()
-  const received = useReceivedKbps()
   // As in the usual interface: out of all the cores when their number is known.
   const cpuOfOne = system?.service_cpu_percent ?? system?.process_cpu_percent
   const cpu = cpuOfOne != null && system?.cores ? cpuOfOne / system.cores : cpuOfOne
@@ -391,8 +391,8 @@ function TopBar({
       <dl className="m-0 hidden shrink-0 gap-4 px-2 xl:flex">
         <Figure label="CPU" value={formatPercent(cpu)} />
         <Figure label="RAM" value={mem == null ? '—' : formatBytes(mem)} />
-        <Figure label={t('desktop.bandwidth')} value={formatBitrate(received)} title={t('desktop.bandwidthHelp')} />
       </dl>
+      <NetworkIndicator />
       <div className="flex shrink-0 items-center gap-1">
         <WhatsNewButton />
         <Notifications />
@@ -403,29 +403,6 @@ function TopBar({
       </div>
     </header>
   )
-}
-
-/** Bit rate received from the cameras, read again every 5 s while the desktop is in sight. */
-function useReceivedKbps(): number | null {
-  const { source } = useData()
-  const [kbps, setKbps] = useState<number | null>(null)
-  useEffect(() => {
-    let stopped = false
-    const read = () => {
-      if (document.hidden) return
-      source.receivedKbps().then(
-        (v) => !stopped && setKbps(v),
-        () => !stopped && setKbps(null),
-      )
-    }
-    read()
-    const timer = window.setInterval(read, 5_000)
-    return () => {
-      stopped = true
-      window.clearInterval(timer)
-    }
-  }, [source])
-  return kbps
 }
 
 function Figure({ label, value, title }: { label: string; value: string; title?: string }) {

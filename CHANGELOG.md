@@ -5,6 +5,15 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## Non publiée
+
+### Nouveautés
+- **Débit réseau en envoi et en réception** : la barre du haut (interface standard et bureau) affiche « Réseau ↓ … ↑ … », mesuré sur la carte réseau de la route par défaut (toute la machine, ou le conteneur sous Docker). Au survol, une bulle montre la courbe des deux sens sur 1 h, 24 h ou 7 jours (choix retenu par le navigateur). Utile pour voir si la connexion sature pendant une sauvegarde en ligne. Avant, « Réseau » n'additionnait que ce que les caméras envoient.
+- **Statistiques → Réseau (carte)** : reçu et envoyé dans le même graphique (moyenne et pic par minute, gardés 7 jours), chaque sens affichable ou masquable. Le débit actuel apparaît aussi dans Paramètres → Système.
+
+### Corrections
+- **Processeur de RustNVR sur toute la machine** : les Statistiques (tuile, graphique, colonne par caméra) et la fiche Système l'affichaient en % d'un cœur (jusqu'à 400 % sur 4 cœurs). Il est maintenant en part de tous les cœurs, 100 % = tout le processeur, comme dans la barre du haut. L'historique déjà enregistré reste juste.
+
 ## 2027.1.104 (fork, 2027-01-01)
 
 ### Nouveautés
