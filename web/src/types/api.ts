@@ -1620,6 +1620,8 @@ export interface RcloneQuestion {
   /** Only the examples are accepted. */
   exclusive: boolean
   advanced: boolean
+  /** A secret is set already (a service modified): not shown, an empty answer keeps it. */
+  kept: boolean
 }
 
 /** Where a configuration conversation is. */

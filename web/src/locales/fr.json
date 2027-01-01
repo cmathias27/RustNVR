@@ -3066,5 +3066,11 @@
   "rclone.installRunning": "Installation de rclone…",
   "rclone.installFailed": "L'installation de rclone a échoué :",
   "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?) ou il est trop ancien.",
-  "backupJobs.rcloneAdd": "Ajouter un service en ligne"
+  "backupJobs.rcloneAdd": "Ajouter un service en ligne",
+  "rclone.edit": "Modifier",
+  "rclone.editing": "Modifier « {name} »",
+  "rclone.editIntro": "Les questions de rclone à nouveau, avec les réglages actuels proposés : changez ce qu'il faut (un autre client_id…), « Accepter les valeurs proposées » garde le reste. À la fin, rclone propose de reconnecter le compte (config_refresh_token : oui pour reconnecter, non pour garder la connexion). Les réponses données sont enregistrées au fur et à mesure.",
+  "rclone.keptPlaceholder": "inchangé",
+  "rclone.keptHelp": "Déjà renseigné, non affiché : laissez vide pour le garder.",
+  "rclone.editingNow": "En cours de modification : terminez ou annulez d’abord"
 }

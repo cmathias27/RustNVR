@@ -2542,8 +2542,9 @@ impl NvrControl for Controller {
         name: String,
         state: String,
         result: String,
+        keep: bool,
     ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
-        Box::pin(async move { rclone::answer(&self.0, &name, &state, &result).await })
+        Box::pin(async move { rclone::answer(&self.0, &name, &state, &result, keep).await })
     }
 
     fn rclone_delete(
@@ -2551,6 +2552,13 @@ impl NvrControl for Controller {
         name: String,
     ) -> BoxFuture<'_, Result<rustnvr_api::RcloneView, ControlError>> {
         Box::pin(async move { rclone::delete(&self.0, &name).await })
+    }
+
+    fn rclone_edit(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<rustnvr_api::RcloneStep, ControlError>> {
+        Box::pin(async move { rclone::edit(&self.0, &name).await })
     }
 
     fn rclone_test(

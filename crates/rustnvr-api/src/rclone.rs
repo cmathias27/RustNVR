@@ -141,6 +141,10 @@ pub(crate) async fn create(
 pub(crate) struct Answer {
     state: String,
     result: String,
+    /// Empty `result` on a secret set already: keep it (refused when it
+    /// is not known any more, rather than cleared).
+    #[serde(default)]
+    keep: bool,
 }
 
 /// `POST /rclone/remotes/{name}/answer`: the next question, or the end.
@@ -153,7 +157,7 @@ pub(crate) async fn answer(
     admin_only(&principal)?;
     Ok(Json(
         control(&state)?
-            .rclone_answer(name, input.state, input.result)
+            .rclone_answer(name, input.state, input.result, input.keep)
             .await?,
     ))
 }
@@ -167,6 +171,17 @@ pub(crate) async fn delete(
     admin_only(&principal)?;
     let view = control(&state)?.rclone_delete(name).await?;
     Ok(Json(with_install(&state, view).await))
+}
+
+/// `POST /rclone/remotes/{name}/edit`: modifies a service, its first
+/// question.
+pub(crate) async fn edit(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    Path(name): Path<String>,
+) -> Result<Json<RcloneStep>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(control(&state)?.rclone_edit(name).await?))
 }
 
 /// `POST /rclone/remotes/{name}/test`.

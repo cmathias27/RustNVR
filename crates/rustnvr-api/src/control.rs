@@ -463,15 +463,20 @@ pub trait NvrControl: Send + Sync {
         name: String,
         kind: String,
     ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
-    /// Answers `result` to the question of `state` of service `name`.
+    /// Answers `result` to the question of `state` of service `name`;
+    /// `keep`: an empty `result` keeps the secret set already.
     fn rclone_answer(
         &self,
         name: String,
         state: String,
         result: String,
+        keep: bool,
     ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
     /// Removes service `name` (what it holds stays there).
     fn rclone_delete(&self, name: String) -> BoxFuture<'_, Result<RcloneView, ControlError>>;
+    /// Starts the conversation again for service `name`, to modify it (its
+    /// current values proposed, secrets kept, its connection offered again).
+    fn rclone_edit(&self, name: String) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
     /// Tries service `name`.
     fn rclone_test(&self, name: String) -> BoxFuture<'_, Result<RcloneTest, ControlError>>;
     /// Starts the OAuth authorization asked by service `name`: the address
@@ -1488,6 +1493,9 @@ pub struct RcloneQuestion {
     pub exclusive: bool,
     /// An advanced option.
     pub advanced: bool,
+    /// A secret is set already (a service modified): not shown, an empty
+    /// answer keeps it.
+    pub kept: bool,
 }
 
 /// Where a configuration conversation is.

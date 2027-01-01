@@ -113,6 +113,7 @@ fn step(s: Step) -> RcloneStep {
             required: q.required,
             exclusive: q.exclusive,
             advanced: q.advanced,
+            kept: q.kept,
         }),
         error: s.error,
         done,
@@ -175,14 +176,19 @@ pub(super) async fn create(
     Ok(step(s))
 }
 
+pub(super) async fn edit(shared: &Shared, name: &str) -> Result<RcloneStep, ControlError> {
+    Ok(step(rclone(shared)?.edit(name).await.map_err(control)?))
+}
+
 pub(super) async fn answer(
     shared: &Shared,
     name: &str,
     state: &str,
     result: &str,
+    keep: bool,
 ) -> Result<RcloneStep, ControlError> {
     let s = rclone(shared)?
-        .answer(name, state, result)
+        .answer_keeping(name, state, result, keep)
         .await
         .map_err(control)?;
     if s.done() {
