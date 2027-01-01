@@ -3065,5 +3065,5 @@
   "rclone.installRequested": "Installation de rclone demandée, en attente du système…",
   "rclone.installRunning": "Installation de rclone…",
   "rclone.installFailed": "L'installation de rclone a échoué :",
-  "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?)."
+  "rclone.installDoneNotFound": "rclone a été installé, mais RustNVR ne le trouve pas (RUSTNVR_RCLONE ?) ou il est trop ancien."
 }

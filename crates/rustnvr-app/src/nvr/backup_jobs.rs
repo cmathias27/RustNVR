@@ -865,7 +865,8 @@ pub(super) async fn target_for(
             ))
         }
         BackupTargetConfig::Rclone { remote, path } => {
-            let rclone = super::rclone::current(shared)?;
+            // Installed by hand since the start: found here too.
+            let rclone = super::rclone::found_again(shared).await?;
             Ok(Arc::new(
                 RcloneTarget::new(rclone, remote, path)
                     .await

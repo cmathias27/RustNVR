@@ -52,19 +52,44 @@ const IS_LOCAL: &str = "config_is_local";
 /// Name of the question asking for an OAuth token.
 const TOKEN: &str = "config_token";
 
-/// Whether `program` is a working rclone (`rclone version`).
+/// The oldest rclone RustNVR works with: the configuration by steps
+/// (`config/create` with `nonInteractive`) came with 1.56.
+pub const MIN_VERSION: (u32, u32) = (1, 56);
+
+/// Whether `program` is a working rclone (`rclone version`), recent enough
+/// ([`MIN_VERSION`]).
 pub async fn works(program: &OsStr) -> bool {
     let run = tokio::process::Command::from(rustnvr_core::child::command(program))
         .arg("version")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .status();
-    matches!(
-        tokio::time::timeout(Duration::from_secs(10), run).await,
-        Ok(Ok(s)) if s.success()
-    )
+        .output();
+    match tokio::time::timeout(Duration::from_secs(10), run).await {
+        Ok(Ok(out)) if out.status.success() => recent_enough(&String::from_utf8_lossy(&out.stdout)),
+        _ => false,
+    }
+}
+
+/// Whether the output of `rclone version` (`rclone v1.60.1-DEV` first)
+/// is of [`MIN_VERSION`] or later. A version that cannot be read is
+/// accepted: a build of one's own may write it differently.
+fn recent_enough(out: &str) -> bool {
+    let Some(v) = out.split_whitespace().find_map(|w| {
+        w.strip_prefix('v')
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    }) else {
+        return true;
+    };
+    let mut parts = v.split(|c: char| !c.is_ascii_digit());
+    match (
+        parts.next().and_then(|p| p.parse::<u32>().ok()),
+        parts.next().and_then(|p| p.parse::<u32>().ok()),
+    ) {
+        (Some(major), Some(minor)) => (major, minor) >= MIN_VERSION,
+        _ => true,
+    }
 }
 
 /// The rclone program: `RUSTNVR_RCLONE`, or `rclone` from the `PATH`.
@@ -876,6 +901,20 @@ impl Rclone {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn reads_the_version_of_rclone() {
+        assert!(recent_enough(
+            "rclone v1.60.1-DEV\n- os/version: debian 12\n"
+        ));
+        assert!(recent_enough("rclone v1.56.0\n"));
+        assert!(recent_enough("rclone v2.0.0\n"));
+        assert!(!recent_enough(
+            "rclone v1.53.3-DEV\n- os/arch: linux/arm64\n"
+        ));
+        assert!(recent_enough("something else\n"));
+    }
+
     use super::*;
 
     /// A daemon on a temporary configuration, or `None` (with a message)

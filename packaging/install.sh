@@ -145,38 +145,57 @@ fi
 RCLONE_REQUEST=/var/lib/rustnvr/rclone-request
 if [ "$INSTALL_RCLONE" = 1 ]; then
     [ -e "$RCLONE_REQUEST" ] || [ -L "$RCLONE_REQUEST" ] || exit 0
-    # Removed first, whatever it is: rustnvr-rclone.path would start this
-    # again and again.
-    rm -rf "$RCLONE_REQUEST"
     install -d -m 0755 "$STATE_DIR"
     install -m 0640 /dev/null "$STATE_DIR/rclone-log"
     getent group rustnvr >/dev/null && chgrp rustnvr "$STATE_DIR/rclone-log"
+    RCLONE_OUTCOME=failed
     rclone_state() {
         printf 'state=%s\nat=%s\n' "$1" "$(date +%s)" > "$STATE_DIR/rclone-status.new"
         mv -f "$STATE_DIR/rclone-status.new" "$STATE_DIR/rclone-status"
     }
+    # Written before the request goes: the interface always sees one of them.
     rclone_state running
+    # Removed whatever it is: rustnvr-rclone.path would start this again
+    # and again.
+    rm -rf "$RCLONE_REQUEST"
+    # Stopped (TimeoutStartSec, a restart) or failed: never left `running`.
+    trap 'rclone_state "$RCLONE_OUTCOME"' EXIT
+    trap 'exit 1' TERM INT HUP
     exec >>"$STATE_DIR/rclone-log" 2>&1
+    # Whether the rclone installed is 1.56 or later (RustNVR needs its
+    # configuration by steps); a version that cannot be read is accepted.
+    rclone_recent() {
+        local v
+        v=$(rclone version 2>/dev/null | head -n 1 | sed -n 's/^rclone v\([0-9]*\)\.\([0-9]*\).*/\1 \2/p') || true
+        [ -z "$v" ] && return 0
+        set -- $v
+        [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -ge 56 ]; }
+    }
+    too_old() {
+        echo "rclone $(rclone version 2>/dev/null | head -n 1 | awk '{print $2}') est trop ancien pour RustNVR (1.56 au moins) : installez-le depuis https://rclone.org/install/, en root"
+        exit 1
+    }
     if command -v rclone >/dev/null; then
         echo "rclone est déjà installé : $(command -v rclone)"
-        rclone_state done
+        rclone_recent || too_old
+        RCLONE_OUTCOME=done
         exit 0
     fi
     if ! command -v apt-get >/dev/null; then
         echo "apt-get absent : installez rclone vous-même (https://rclone.org/install/)"
-        rclone_state failed
         exit 1
     fi
     echo "Installation du paquet rclone"
-    apt-get update -q || echo "apt-get update a échoué : on essaie quand même"
-    if DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends rclone \
+    # The automatic updates of the system may hold the lock a while.
+    apt-get -o DPkg::Lock::Timeout=300 update -q || echo "apt-get update a échoué : on essaie quand même"
+    if DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends rclone \
         && command -v rclone >/dev/null; then
         rclone version 2>/dev/null | head -n 1 || true
-        rclone_state done
+        rclone_recent || too_old
+        RCLONE_OUTCOME=done
         exit 0
     fi
     echo "rclone n'a pas pu être installé (apt install rclone, en root, pour voir le détail)"
-    rclone_state failed
     exit 1
 fi
 if [ -n "$RUN_REQUEST" ]; then

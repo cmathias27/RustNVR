@@ -34,7 +34,7 @@ async fn find(config_file: Option<&Path>) -> Result<Arc<Rclone>, String> {
     let program = rustnvr_backup::rclone::program();
     if !rustnvr_backup::rclone::works(program.as_os_str()).await {
         return Err(
-            "rclone n'est pas installé sur le serveur (paquet « rclone », ou RUSTNVR_RCLONE)"
+            "rclone n'est pas installé sur le serveur, ou trop ancien (1.56 au moins : paquet « rclone », https://rclone.org/install/, ou RUSTNVR_RCLONE)"
                 .to_owned(),
         );
     }
@@ -59,7 +59,7 @@ pub(super) fn current(shared: &Shared) -> Result<Arc<Rclone>, String> {
 }
 
 /// rclone, looked for again when it was absent (installed since).
-async fn found_again(shared: &Shared) -> Result<Arc<Rclone>, String> {
+pub(super) async fn found_again(shared: &Shared) -> Result<Arc<Rclone>, String> {
     if let Ok(r) = current(shared) {
         return Ok(r);
     }

@@ -60,9 +60,6 @@ async fn with_install(state: &ApiState, mut view: RcloneView) -> RcloneView {
     view
 }
 
-/// An installation asked from here does not wait for another this long.
-const INSTALL_RUNNING_MS: i64 = 15 * 60_000;
-
 /// `POST /rclone/install`: asks root to install rclone (installation made
 /// by `install.sh` only; the Docker image has it).
 pub(crate) async fn install(
@@ -85,10 +82,8 @@ pub(crate) async fn install(
                 "installation de rclone depuis l'interface impossible ici : installez le paquet rclone sur le serveur, en root (apt install rclone)",
             ));
         }
-        let now = crate::state::unix_ms(std::time::SystemTime::now());
-        let running = rclone::state().is_some_and(|s| {
-            s.state == "running" && s.at_ms.is_some_and(|at| now - at < INSTALL_RUNNING_MS)
-        });
+        // An interrupted one is `failed` already (see `rclone::state`).
+        let running = rclone::state().is_some_and(|s| s.state == "running");
         if rclone::pending() || running {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

@@ -116,35 +116,72 @@ fn read_state(request: &str, status_file: &str, log_file: &str) -> Option<Instal
 pub(crate) mod rclone {
     use super::InstallState;
     use std::path::Path;
+    use std::time::{Duration, SystemTime};
 
     /// The request, written by RustNVR.
     const REQUEST: &str = "/var/lib/rustnvr/rclone-request";
-    /// Present when `install.sh` set it up.
+    /// Present when `install.sh` set it up, and enabled.
     const PATH_UNIT: &str = "/etc/systemd/system/rustnvr-rclone.path";
+    const PATH_UNIT_ENABLED: &str =
+        "/etc/systemd/system/multi-user.target.wants/rustnvr-rclone.path";
+    /// A request root has not taken after this long will not be.
+    const NOT_TAKEN: Duration = Duration::from_secs(120);
+    /// An installation still `running` after this long was interrupted
+    /// (`TimeoutStartSec` of rustnvr-rclone.service, a restart…).
+    const RUNNING_MS: i64 = 15 * 60_000;
 
     /// Whether rclone can be installed from here: a service of
-    /// `install.sh` from 2027.1.101 on.
+    /// `install.sh` from 2027.1.101 on, its unit enabled.
     pub(crate) fn available() -> bool {
         std::env::var_os("INVOCATION_ID").is_some()
             && !Path::new("/.dockerenv").exists()
             && Path::new(PATH_UNIT).exists()
+            && Path::new(PATH_UNIT_ENABLED).exists()
     }
 
-    /// Asks root to install rclone. Blocking (file system).
+    /// Asks root to install rclone (replaces a request never taken).
+    /// Blocking (file system).
     pub(crate) fn request() -> std::io::Result<()> {
         let tmp = format!("{REQUEST}.tmp");
         std::fs::write(&tmp, "rclone\n")?;
         std::fs::rename(&tmp, REQUEST)
     }
 
-    /// Whether a request waits for root to take it. Blocking.
-    pub(crate) fn pending() -> bool {
-        Path::new(REQUEST).exists()
+    /// Since when the request waits, if there is one.
+    fn waiting_for() -> Option<Duration> {
+        let modified = std::fs::symlink_metadata(REQUEST).ok()?.modified().ok()?;
+        Some(
+            SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or_default(),
+        )
     }
 
-    /// The state of the last installation asked, if any. Blocking.
+    /// Whether a request waits for root to take it, and may still be.
+    /// Blocking.
+    pub(crate) fn pending() -> bool {
+        waiting_for().is_some_and(|d| d < NOT_TAKEN)
+    }
+
+    /// The state of the last installation asked, if any: a request not
+    /// taken, or an installation interrupted, is `failed`. Blocking.
     pub(crate) fn state() -> Option<InstallState> {
-        super::read_state(REQUEST, "rclone-status", "rclone-log")
+        let mut s = super::read_state(REQUEST, "rclone-status", "rclone-log")?;
+        let now = crate::state::unix_ms(SystemTime::now());
+        if s.state == "requested" && !pending() {
+            s.state = "failed".to_owned();
+            s.message = Some(
+                "le système n'a pas pris la demande : en root, systemctl enable --now rustnvr-rclone.path (ou apt install rclone)"
+                    .to_owned(),
+            );
+        } else if s.state == "running" && s.at_ms.is_some_and(|at| now - at > RUNNING_MS) {
+            s.state = "failed".to_owned();
+            s.message = Some(
+                "installation interrompue (trop longue, ou serveur redémarré) : réessayez"
+                    .to_owned(),
+            );
+        }
+        Some(s)
     }
 }
 

@@ -8,6 +8,8 @@ import { Button } from '../ui/Button'
 
 /** How often the state is read again while rclone is being installed. */
 const WATCH_MS = 3000
+/** An installation done this long ago is not the reason rclone is missing now. */
+const RECENT_MS = 30 * 60_000
 
 /**
  * rclone absent: the button that has it installed (installation made by
@@ -38,6 +40,8 @@ export function RcloneInstall({ view, onChanged, compact = false }: { view: Rclo
       onChanged()
     } catch (e) {
       setError(describeError(e))
+      // Already installed, or under way: show what is.
+      onChanged()
     } finally {
       setBusy(false)
     }
@@ -65,7 +69,7 @@ export function RcloneInstall({ view, onChanged, compact = false }: { view: Rclo
               {s.message && <pre className="max-h-40 overflow-auto rounded bg-bg p-2 font-mono text-xs whitespace-pre-wrap">{s.message}</pre>}
             </div>
           )}
-          {s?.state === 'done' && <p className="text-warn">{t('rclone.installDoneNotFound')}</p>}
+          {s?.state === 'done' && s.at_ms !== null && Date.now() - s.at_ms < RECENT_MS && <p className="text-warn">{t('rclone.installDoneNotFound')}</p>}
           {view.install.can_install ? (
             <>
               <p className="text-xs text-muted">{t('rclone.installHelp')}</p>

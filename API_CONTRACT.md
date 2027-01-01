@@ -1730,8 +1730,13 @@ recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
   --install-rclone`, qui installe le paquet `rclone` du système (`apt-get`)
   et rien d'autre ; état et sortie dans `/var/lib/rustnvr-update`
   (`rclone-status`, `rclone-log`), que RustNVR lit sans pouvoir l'écrire.
-  400 hors `install.sh`, 409 si rclone marche déjà ou si une installation
-  est en cours (moins de 15 min). Refusé aux jetons d'API.
+  400 hors `install.sh` (ou unité non activée), 409 si rclone marche déjà
+  ou si une installation est en cours. Une demande que root n'a pas prise
+  en 2 min, ou une installation encore `running` après 15 min, est
+  renvoyée `failed` (message en clair) et peut être redemandée. rclone plus
+  ancien que 1.56 (Debian 11, Ubuntu 22.04) : refusé par la détection et
+  par le script (`failed`, lien vers https://rclone.org/install/). Refusé
+  aux jetons d'API.
 - `GET /rclone/providers` → `[{ "name": "drive", "description": "Google
   Drive" }, …]` (tous les types que connaît rclone, triés).
 - `POST /rclone/remotes` `{ "name", "type" }` → `RcloneStep` : la première
