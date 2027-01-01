@@ -94,13 +94,19 @@ export function UsageStats() {
   // The total, then one curve per camera; a camera's points are found by
   // their time, the server having one wherever a camera has one.
   const flows = useMemo<ChartSeries[]>(() => {
-    const total: ChartSeries = { key: 'total', label: t('usageStats.allCameras'), pick: (p) => p.kbps, color: 'var(--color-accent)', meanColor: 'var(--color-fg)' }
+    const total: ChartSeries = { key: ' total', label: t('usageStats.allCameras'), pick: (p) => p.kbps, color: 'var(--color-accent)', meanColor: 'var(--color-fg)' }
     const each = cameraSeries
       .map((s) => ({ id: s.camera ?? '', byT: new Map(s.points.flatMap((p) => (p.kbps ? [[p.t, p.kbps] as const] : []))) }))
       .filter((c) => c.byT.size > 0)
       .map((c, i): ChartSeries => ({ key: c.id, label: name(c.id), pick: (p) => c.byT.get(p.t), color: PALETTE[i % PALETTE.length] ?? 'var(--color-info)' }))
     return [total, ...each]
   }, [cameraSeries, name])
+  // Curves hidden that are no longer there (camera gone, period without
+  // its measures) do not count; with none left, the total shows.
+  const flowShown = useMemo(() => {
+    const on = flows.filter((f) => !flowOff.has(f.key))
+    return on.length ? on : flows.slice(0, 1)
+  }, [flows, flowOff])
 
   if (demo) return <p className="text-sm text-muted">{t('usageStats.noStatisticsInTheDemo')}</p>
   return (
@@ -171,10 +177,11 @@ export function UsageStats() {
             <div className="space-y-2">
               <Toggles
                 items={flows}
-                shown={(k) => !flowOff.has(k)}
+                shown={(k) => flowShown.some((f) => f.key === k)}
                 onToggle={(k) =>
-                  setFlowOff((v) => {
-                    const n = new Set(v)
+                  setFlowOff(() => {
+                    // From what is shown now, so a fallback total stays coherent.
+                    const n = new Set(flows.filter((f) => !flowShown.includes(f)).map((f) => f.key))
                     if (!n.delete(k)) n.add(k)
                     return n
                   })
@@ -182,7 +189,7 @@ export function UsageStats() {
                 label={t('usageStats.cameraBitRate')}
                 help={t('usageStats.clickACameraToShow')}
               />
-              <UsageChart points={server} series={flows.filter((f) => !flowOff.has(f.key))} view={view} unit={formatBitrate} label={t('usageStats.cameraBitRate')} />
+              <UsageChart points={server} series={flowShown} view={view} unit={formatBitrate} label={t('usageStats.cameraBitRate')} />
             </div>
           ) : (
             <UsageChart
