@@ -300,7 +300,9 @@ mod tests {
         let progress = a.begin(item(), 10);
         let (tx, body) = mpsc::channel(BODY_QUEUE);
         let mut out = progress.count(body);
-        tx.send(Ok(Bytes::from_static(b"abcd"))).await.expect("test");
+        tx.send(Ok(Bytes::from_static(b"abcd")))
+            .await
+            .expect("test");
         assert_eq!(out.recv().await.expect("test").expect("test").len(), 4);
         let cur = a.snapshot(0).current.expect("test");
         assert_eq!((cur.done_bytes, cur.total_bytes), (4, 10));
