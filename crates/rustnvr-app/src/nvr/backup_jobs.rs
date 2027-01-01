@@ -1494,6 +1494,92 @@ fn status_dto(s: JobStatus) -> rustnvr_api::BackupJobStatus {
 }
 
 /// What the interface shows.
+use rustnvr_backup::EntryKind;
+
+fn item_dto(i: rustnvr_backup::Item) -> rustnvr_api::BackupActivityItem {
+    rustnvr_api::BackupActivityItem {
+        what: i.what.to_owned(),
+        camera: i.camera,
+        name: i.name,
+    }
+}
+
+/// What the jobs and rclone are doing (`GET /backups/activity`).
+pub(super) fn activity(
+    shared: &Shared,
+    since: &HashMap<String, u64>,
+    rclone_since: u64,
+) -> rustnvr_api::BackupActivityView {
+    let jobs = shared
+        .backup_jobs
+        .running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|(id, r)| {
+            let h = r.handle.as_ref()?;
+            let status = h.status().borrow().clone();
+            let snap = h.activity().snapshot(since.get(id).copied().unwrap_or(0));
+            Some(rustnvr_api::BackupJobActivity {
+                id: id.clone(),
+                name: r.name.clone(),
+                running: status.running,
+                pending_files: status.pending_files,
+                pending_bytes: status.pending_bytes,
+                current: snap.current.map(|c| rustnvr_api::BackupActivityCurrent {
+                    item: item_dto(c.item),
+                    done_bytes: c.done_bytes,
+                    total_bytes: c.total_bytes,
+                    rate_bps: c.rate_bps,
+                    started_ms: c.started_ms,
+                }),
+                entries: snap
+                    .entries
+                    .into_iter()
+                    .map(|e| rustnvr_api::BackupActivityEntry {
+                        seq: e.seq,
+                        at_ms: e.at_ms,
+                        kind: match e.kind {
+                            EntryKind::Sent => "sent",
+                            EntryKind::Failed => "failed",
+                            EntryKind::PassStart => "pass_start",
+                            EntryKind::PassEnd => "pass_end",
+                        }
+                        .to_owned(),
+                        item: e.item.map(item_dto),
+                        bytes: e.bytes,
+                        ms: e.ms,
+                        rate_bps: e.rate_bps,
+                        message: e.message,
+                    })
+                    .collect(),
+                last_seq: snap.last_seq,
+            })
+        })
+        .collect();
+    let (rclone, rclone_last) = match super::rclone::current(shared) {
+        Ok(r) => {
+            let (lines, last) = r.log_since(rclone_since);
+            let lines = lines
+                .into_iter()
+                .map(|l| rustnvr_api::RcloneLogLine {
+                    seq: l.seq,
+                    at_ms: l.at_ms,
+                    level: l.level,
+                    text: l.text,
+                })
+                .collect();
+            (lines, last)
+        }
+        Err(_) => (Vec::new(), 0),
+    };
+    rustnvr_api::BackupActivityView {
+        jobs,
+        rclone,
+        rclone_last,
+    }
+}
+
 pub(super) async fn view(shared: &Shared) -> rustnvr_api::BackupsView {
     let settings = shared.backup_jobs.settings();
     let mut statuses = shared.backup_jobs.statuses();

@@ -170,6 +170,41 @@ pub(crate) async fn jobs(
     Ok(Json(control(&state)?.backups().await?))
 }
 
+/// `GET /backups/activity` query.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ActivityQuery {
+    /// `job:seq,job:seq`: the entries already read, per job.
+    #[serde(default)]
+    since: String,
+    /// The lines of rclone already read.
+    #[serde(default)]
+    rclone: u64,
+}
+
+/// `job:seq,job:seq` → seq per job (malformed parts ignored).
+fn parse_since(text: &str) -> std::collections::HashMap<String, u64> {
+    text.split(',')
+        .filter_map(|p| {
+            let (id, n) = p.rsplit_once(':')?;
+            Some((id.to_owned(), n.parse().ok()?))
+        })
+        .collect()
+}
+
+/// `GET /backups/activity`: what the jobs and rclone are doing.
+pub(crate) async fn activity(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+    axum::extract::Query(q): axum::extract::Query<ActivityQuery>,
+) -> Result<Json<crate::control::BackupActivityView>, ApiError> {
+    admin_only(&principal)?;
+    Ok(Json(
+        control(&state)?
+            .backup_activity(parse_since(&q.since), q.rclone)
+            .await?,
+    ))
+}
+
 /// `PUT /backups/settings` body.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,4 +314,15 @@ pub(crate) async fn recovery(
     Ok(Json(
         control(&state)?.backup_recovery(input.passphrase).await?,
     ))
+}
+
+#[cfg(test)]
+mod activity_tests {
+    #[test]
+    fn reads_the_entries_already_seen() {
+        let m = super::parse_since("videos:12,conf:3,bad,x:y,");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["videos"], 12);
+        assert_eq!(m["conf"], 3);
+    }
 }

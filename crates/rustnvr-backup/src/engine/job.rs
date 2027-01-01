@@ -8,6 +8,7 @@ use super::paths::{
 use super::plan::{in_window, next_window_start, window_start};
 use super::rate::RateLimit;
 use super::send::{SendOutcome, Worker, send_file};
+use crate::activity::{Activity, EntryKind, Item};
 use crate::ledger::Ledger;
 use crate::sources::{CameraSource, Sources};
 use crate::status::JobStatus;
@@ -95,6 +96,7 @@ pub struct JobHandle {
     origin: String,
     ledger: Arc<dyn Ledger>,
     sources: Arc<dyn Sources>,
+    activity: Arc<Activity>,
 }
 
 /// What a manifest holds.
@@ -316,6 +318,8 @@ struct Job {
     first_file_error: Option<String>,
     /// Files failing in a row, up to [`MAX_FAILURES_IN_ROW`].
     failures_in_row: u32,
+    /// What it is doing, for the interface.
+    activity: Arc<Activity>,
 }
 
 impl JobHandle {
@@ -340,6 +344,7 @@ impl JobHandle {
             spec.config.retention == BackupRetention::Follow && spec.config.contents.videos;
         let origin = spec.origin.clone();
         let (handle_ledger, handle_sources) = (ledger.clone(), sources.clone());
+        let activity = Arc::new(Activity::default());
         let job = Job {
             spec,
             target,
@@ -355,6 +360,7 @@ impl JobHandle {
             file_failures: 0,
             first_file_error: None,
             failures_in_row: 0,
+            activity: activity.clone(),
         };
         let cancel = cancel.child_token();
         let task = tokio::spawn(job.run(seg_rx, cmd_rx, cancel.clone()));
@@ -370,6 +376,7 @@ impl JobHandle {
             origin,
             ledger: handle_ledger,
             sources: handle_sources,
+            activity,
         })
     }
 
@@ -429,6 +436,11 @@ impl JobHandle {
     /// Reads a few files of the backup back now.
     pub fn verify_now(&self) {
         let _ = self.commands.try_send(Command::Verify);
+    }
+
+    /// What the job is doing, file by file.
+    pub fn activity(&self) -> Arc<Activity> {
+        self.activity.clone()
     }
 
     /// The state of the job.
@@ -668,6 +680,8 @@ impl Job {
         offered: &mut mpsc::Receiver<(String, PathBuf)>,
     ) -> Result<bool, TargetError> {
         self.update(|s| s.running = true);
+        self.activity
+            .push(EntryKind::PassStart, None, 0, Duration::ZERO, None);
         self.pass_bytes = 0;
         self.file_failures = 0;
         self.first_file_error = None;
@@ -698,6 +712,13 @@ impl Job {
         if let Some(e) = &outcome {
             tracing::warn!(job = %self.spec.id, error = %e, "backup pass failed");
         }
+        self.activity.push(
+            EntryKind::PassEnd,
+            None,
+            self.pass_bytes,
+            started.elapsed(),
+            outcome.clone(),
+        );
         self.update(|s| {
             s.running = false;
             s.passes += 1;
@@ -988,6 +1009,8 @@ impl Job {
                     &remote,
                     &enc,
                     Some(now),
+                    &self.activity,
+                    Item::new("events", Some(&src.camera), day.clone()),
                 )
                 .await;
                 blocking(move || std::fs::remove_file(local)).await;
@@ -1308,7 +1331,32 @@ impl Job {
                 self.remote(&config_path(&stamp))
             };
             self.pass_bytes += data.len() as u64;
-            self.target.put(&path, body_from_bytes(data.into())).await?;
+            let size = data.len() as u64;
+            let started = Instant::now();
+            let progress = self
+                .activity
+                .begin(Item::new("config", None, stamp.clone()), size);
+            let put = self
+                .target
+                .put(&path, progress.count(body_from_bytes(data.into())))
+                .await;
+            drop(progress);
+            let item = Some(Item::new("config", None, stamp.clone()));
+            match put {
+                Ok(_) => self
+                    .activity
+                    .push(EntryKind::Sent, item, size, started.elapsed(), None),
+                Err(e) => {
+                    self.activity.push(
+                        EntryKind::Failed,
+                        item,
+                        0,
+                        started.elapsed(),
+                        Some(e.message.clone()),
+                    );
+                    return Err(e);
+                }
+            }
             let file = digest_file;
             blocking(move || {
                 if let Some(dir) = file.parent() {
@@ -1372,6 +1420,8 @@ impl Job {
                         &path,
                         &enc,
                         Some(now_ms()),
+                        &self.activity,
+                        Item::new("database", None, stamp.clone()),
                     )
                     .await
                 }
@@ -1442,6 +1492,8 @@ impl Job {
             &remote,
             &enc,
             Some(seg.start_ms),
+            &self.activity,
+            Item::new("video", Some(&src.camera), format!("{day}/{}", seg.file)),
         )
         .await
         {
@@ -1682,6 +1734,8 @@ impl Job {
                     &remote,
                     &enc,
                     Some(*mtime),
+                    &self.activity,
+                    Item::new("image", None, format!("{kind}/{rel}")),
                 )
                 .await
                 {

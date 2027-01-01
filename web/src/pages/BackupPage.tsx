@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { describeError } from '../api/client'
 import { getBackups, getRclone } from '../api/endpoints'
 import { useAuth, useReadOnly } from '../auth/AuthGate'
+import { ActivityPanel } from '../components/backup/ActivityPanel'
 import { BackupStatus } from '../components/backup/BackupStatus'
 import { JobCard } from '../components/backup/JobCard'
 import { PassphraseForm } from '../components/backup/PassphraseForm'
@@ -24,7 +25,7 @@ import type { BackupJobView, BackupsView, RcloneView } from '../types/api'
 /** The state of the jobs is read again this often while the page is open. */
 const REFRESH_MS = 15_000
 
-const TABS = ['jobs', 'restore', 'targets', 'receive', 'rescue'] as const
+const TABS = ['jobs', 'activity', 'restore', 'targets', 'receive', 'rescue'] as const
 type Tab = (typeof TABS)[number]
 
 function Section({ title, help, children }: { title: string; help?: string; children: ReactNode }) {
@@ -229,6 +230,7 @@ export function BackupPage() {
             <Tabs
               tabs={[
                 { key: 'jobs' as const, label: t('backupPage.tabJobs') },
+                { key: 'activity' as const, label: t('backupPage.tabActivity') },
                 { key: 'restore' as const, label: t('backupPage.tabRestore') },
                 { key: 'targets' as const, label: t('backupPage.tabTargets') },
                 { key: 'receive' as const, label: t('backupPage.tabReceive') },
@@ -237,7 +239,7 @@ export function BackupPage() {
               active={tab}
               onChange={choose}
             />
-            {tab === 'jobs' ? jobsTab : tab === 'restore' ? restoreTab : tab === 'targets' ? targetsTab : tab === 'receive' ? receiveTab : rescueTab}
+            {tab === 'jobs' ? jobsTab : tab === 'activity' ? (jobsOn ? <ActivityPanel /> : jobsTab) : tab === 'restore' ? restoreTab : tab === 'targets' ? targetsTab : tab === 'receive' ? receiveTab : rescueTab}
           </>
         )}
       </div>

@@ -2393,6 +2393,14 @@ impl NvrControl for Controller {
         Box::pin(async move { autobackup::set(&self.0, input).await })
     }
 
+    fn backup_activity(
+        &self,
+        since: std::collections::HashMap<String, u64>,
+        rclone_since: u64,
+    ) -> BoxFuture<'_, Result<rustnvr_api::BackupActivityView, ControlError>> {
+        Box::pin(async move { Ok(backup_jobs::activity(&self.0, &since, rclone_since)) })
+    }
+
     fn backups(&self) -> BoxFuture<'_, Result<rustnvr_api::BackupsView, ControlError>> {
         Box::pin(async move { Ok(backup_jobs::view(&self.0).await) })
     }

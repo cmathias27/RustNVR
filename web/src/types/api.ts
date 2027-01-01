@@ -1,5 +1,6 @@
 // Mirror of crates/rustnvr-api/src/dto.rs (API v1). Change both together and
 // update API_CONTRACT.md. Times are Unix milliseconds (UTC).
+import type { ActivityEntry, ActivityItem, RcloneLine } from '../lib/activity'
 
 export interface Capabilities {
   api_version: number
@@ -1570,6 +1571,24 @@ export interface Rule321 {
 }
 
 /** GET /api/v1/backups. */
+/** `GET /api/v1/backups/activity`: what the backup jobs and rclone are doing. */
+export interface BackupJobActivity {
+  id: string
+  name: string
+  running: boolean
+  pending_files: number
+  pending_bytes: number
+  current: { item: ActivityItem; done_bytes: number; total_bytes: number; rate_bps: number; started_ms: number } | null
+  entries: ActivityEntry[]
+  last_seq: number
+}
+
+export interface BackupActivityView {
+  jobs: BackupJobActivity[]
+  rclone: RcloneLine[]
+  rclone_last: number
+}
+
 export interface BackupsView {
   origin: string
   has_passphrase: boolean

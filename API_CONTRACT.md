@@ -1648,6 +1648,19 @@ compressé.
   d'envoi S3/SFTP. `rule_321` : `copies` = 1 + tâches activées avec les
   vidéos ; `media` = supports distincts (disque des enregistrements, chaque
   partage, chaque prestataire) ; `offsite` : une tâche S3.
+- `GET /backups/activity?since=<tâche:n,tâche:n>&rclone=<n>` : ce que
+  font les tâches, gardé en mémoire (vidé au redémarrage). Par tâche
+  (`jobs[]`) : `id`, `name`, `running`, `pending_files`, `pending_bytes`,
+  `current` (fichier en cours : `item`, `done_bytes`, `total_bytes`,
+  `rate_bps` sur les 5 dernières secondes, `started_ms`) ou `null`,
+  `entries` (après `since`, 200 au plus, plus ancienne d'abord : `seq`,
+  `at_ms`, `kind` = `sent`, `failed`, `pass_start` ou `pass_end`, `item`
+  `{ what, camera, name }` avec `what` = `video`, `image`, `events`,
+  `database` ou `config`, `bytes`, `ms`, `rate_bps`, `message`) et
+  `last_seq`. `rclone` : lignes écrites par rclone après `rclone`
+  (`seq`, `at_ms`, `level`, `text` ; une ligne qui pourrait contenir un
+  secret est masquée), `rclone_last`. Un `since` plus grand que `last_seq`
+  (RustNVR redémarré) rend tout. Administrateurs.
 - `PUT /backups/settings` `{ "origin", "passphrase"? }` : `origin` en
   `[a-z0-9_-]` ; `passphrase` (8 caractères au moins) absente ou vide :
   gardée. La clé maîtresse est créée avec la première phrase ; la changer

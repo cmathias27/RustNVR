@@ -6,6 +6,7 @@
 //! Nothing here decodes video: segments are copied as they are, at most
 //! compressed (rarely worth it) and encrypted in chunks.
 
+pub mod activity;
 pub mod blob;
 pub mod engine;
 pub mod folder;
@@ -19,6 +20,7 @@ pub mod sources;
 pub mod status;
 pub mod target;
 
+pub use activity::{Activity, Current, Entry, EntryKind, Item, Snapshot};
 pub use blob::{BlobError, BlobWriter, Encoding, decode};
 pub use engine::job::{JobHandle, JobSpec};
 pub use folder::FolderTarget;

@@ -5,6 +5,12 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.106 (fork, 2027-01-01)
+
+### Nouveautés
+- **Sauvegarde → Activité** : comme dans Cloud Sync, on voit que la sauvegarde avance. Pour chaque tâche, le fichier en cours d'envoi (caméra, nom, type), sa progression et son débit sur les dernières secondes, puis le journal des derniers fichiers envoyés (taille, débit, durée) ou en échec (raison), des débuts et fins de passe, et des messages de rclone (nouvelles tentatives, limites du service, statistiques toutes les 30 s). Le journal est gardé en mémoire (200 lignes par tâche) et vidé au redémarrage ; il n'est lu que quand l'onglet est ouvert (toutes les 1,5 s).
+- **Cloche des notifications** : une rubrique « Sauvegarde » (administrateurs) montre le fichier en cours et les 3 dernières lignes, avec un lien vers l'onglet Activité. Même cloche dans la barre du haut et dans la barre des tâches du mode Bureau.
+
 ## 2027.1.105 (fork, 2027-01-01)
 
 ### Nouveautés

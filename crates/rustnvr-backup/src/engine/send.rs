@@ -2,6 +2,7 @@
 //! the job, streamed to the target, recorded in the ledger once written.
 
 use super::rate::RateLimit;
+use crate::activity::{Activity, EntryKind, Item};
 use crate::ledger::Ledger;
 use crate::target::{BODY_QUEUE, Body, PIECE, Target, TargetError};
 use crate::{BlobWriter, Encoding};
@@ -132,7 +133,9 @@ fn now_ms() -> i64 {
 }
 
 /// Sends `local` to `remote` unless the ledger has it with the same size;
-/// recorded in the ledger only once written.
+/// recorded in the ledger only once written. Shown in `activity` as
+/// `item` while it goes, then as an entry.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_file(
     target: &dyn Target,
     ledger: &dyn Ledger,
@@ -141,6 +144,8 @@ pub async fn send_file(
     remote: &str,
     enc: &Encoding,
     start_ms: Option<i64>,
+    activity: &Arc<Activity>,
+    item: Item,
 ) -> Result<SendOutcome, TargetError> {
     let bytes = tokio::fs::metadata(local)
         .await
@@ -156,14 +161,38 @@ pub async fn send_file(
     if known == Some(bytes) {
         return Ok(SendOutcome::AlreadyThere);
     }
-    target
-        .put(remote, worker.encode(local.to_owned(), enc.clone()))
-        .await?;
-    ledger
-        .mark_sent(remote, bytes, start_ms, now_ms())
-        .await
-        .map_err(TargetError::other)?;
-    Ok(SendOutcome::Sent(bytes))
+    let started = std::time::Instant::now();
+    let progress = activity.begin(item.clone(), bytes);
+    let put = target
+        .put(
+            remote,
+            progress.count(worker.encode(local.to_owned(), enc.clone())),
+        )
+        .await;
+    drop(progress);
+    let written = match put {
+        Ok(_) => ledger
+            .mark_sent(remote, bytes, start_ms, now_ms())
+            .await
+            .map_err(TargetError::other),
+        Err(e) => Err(e),
+    };
+    match written {
+        Ok(()) => {
+            activity.push(EntryKind::Sent, Some(item), bytes, started.elapsed(), None);
+            Ok(SendOutcome::Sent(bytes))
+        }
+        Err(e) => {
+            activity.push(
+                EntryKind::Failed,
+                Some(item),
+                0,
+                started.elapsed(),
+                Some(e.message.clone()),
+            );
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +258,10 @@ mod tests {
         (dir, t, src)
     }
 
+    fn it() -> Item {
+        Item::new("video", Some("a"), "a.mp4")
+    }
+
     fn plain() -> Encoding {
         Encoding {
             compress: false,
@@ -241,14 +274,39 @@ mod tests {
         let (_dir, t, src) = setup(false);
         let ledger = MemoryLedger::default();
         let worker = Worker::spawn("test", Arc::new(RateLimit::new(None))).expect("worker");
-        let first = send_file(&t, &ledger, &worker, &src, "m/v/a.mp4", &plain(), Some(5))
-            .await
-            .expect("send");
+        let act = Arc::new(Activity::default());
+        let first = send_file(
+            &t,
+            &ledger,
+            &worker,
+            &src,
+            "m/v/a.mp4",
+            &plain(),
+            Some(5),
+            &act,
+            it(),
+        )
+        .await
+        .expect("send");
         assert_eq!(first, SendOutcome::Sent(700_000));
         assert_eq!(ledger.totals("").await.expect("totals"), (1, 700_000));
-        let again = send_file(&t, &ledger, &worker, &src, "m/v/a.mp4", &plain(), Some(5))
-            .await
-            .expect("send");
+        let snap = act.snapshot(0);
+        assert_eq!(snap.entries.len(), 1);
+        assert_eq!(snap.entries[0].kind, EntryKind::Sent);
+        assert!(snap.current.is_none());
+        let again = send_file(
+            &t,
+            &ledger,
+            &worker,
+            &src,
+            "m/v/a.mp4",
+            &plain(),
+            Some(5),
+            &act,
+            it(),
+        )
+        .await
+        .expect("send");
         assert_eq!(again, SendOutcome::AlreadyThere);
         assert_eq!(t.puts.load(Ordering::SeqCst), 1);
     }
@@ -258,16 +316,41 @@ mod tests {
         let (_dir, t, src) = setup(true);
         let ledger = MemoryLedger::default();
         let worker = Worker::spawn("test", Arc::new(RateLimit::new(None))).expect("worker");
+        let act = Arc::new(Activity::default());
         assert!(
-            send_file(&t, &ledger, &worker, &src, "m/a.mp4", &plain(), None)
-                .await
-                .is_err()
+            send_file(
+                &t,
+                &ledger,
+                &worker,
+                &src,
+                "m/a.mp4",
+                &plain(),
+                None,
+                &act,
+                it()
+            )
+            .await
+            .is_err()
         );
         assert_eq!(ledger.totals("").await.expect("totals"), (0, 0));
+        let snap = act.snapshot(0);
+        assert_eq!(snap.entries[0].kind, EntryKind::Failed);
+        assert!(snap.entries[0].message.is_some());
+        assert!(snap.current.is_none());
         t.broken.store(false, Ordering::SeqCst);
-        let ok = send_file(&t, &ledger, &worker, &src, "m/a.mp4", &plain(), None)
-            .await
-            .expect("send");
+        let ok = send_file(
+            &t,
+            &ledger,
+            &worker,
+            &src,
+            "m/a.mp4",
+            &plain(),
+            None,
+            &act,
+            it(),
+        )
+        .await
+        .expect("send");
         assert_eq!(ok, SendOutcome::Sent(700_000));
     }
 
@@ -276,13 +359,24 @@ mod tests {
         let (dir, t, src) = setup(false);
         let ledger = MemoryLedger::default();
         let worker = Worker::spawn("test", Arc::new(RateLimit::new(None))).expect("worker");
+        let act = Arc::new(Activity::default());
         let enc = Encoding {
             compress: true,
             key: Some(MasterKey::generate().expect("key")),
         };
-        send_file(&t, &ledger, &worker, &src, "m/a.mp4.zst.rnvr", &enc, None)
-            .await
-            .expect("send");
+        send_file(
+            &t,
+            &ledger,
+            &worker,
+            &src,
+            "m/a.mp4.zst.rnvr",
+            &enc,
+            None,
+            &act,
+            it(),
+        )
+        .await
+        .expect("send");
         let stored = std::fs::read(dir.path().join("dest/m/a.mp4.zst.rnvr")).expect("read");
         let mut back = Vec::new();
         crate::decode(stored.as_slice(), &mut back, &enc).expect("decode");
@@ -294,10 +388,21 @@ mod tests {
         let (dir, t, _src) = setup(false);
         let ledger = MemoryLedger::default();
         let worker = Worker::spawn("test", Arc::new(RateLimit::new(None))).expect("worker");
+        let act = Arc::new(Activity::default());
         let gone = dir.path().join("gone.mp4");
-        let err = send_file(&t, &ledger, &worker, &gone, "m/g.mp4", &plain(), None)
-            .await
-            .expect_err("gone");
+        let err = send_file(
+            &t,
+            &ledger,
+            &worker,
+            &gone,
+            "m/g.mp4",
+            &plain(),
+            None,
+            &act,
+            it(),
+        )
+        .await
+        .expect_err("gone");
         assert_eq!(err.kind, crate::TargetErrorKind::NotFound);
         assert!(t.list("").await.expect("list").is_empty());
     }
