@@ -36,6 +36,8 @@ export function NetworkIndicator() {
   const network = useLive((s) => s.system?.network)
   const [open, setOpen] = useState(false)
   const closing = useRef<number | undefined>(undefined)
+  const inside = useRef(false)
+  const box = useRef<HTMLDivElement>(null)
   const show = () => {
     window.clearTimeout(closing.current)
     setOpen(true)
@@ -49,23 +51,43 @@ export function NetworkIndicator() {
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    // A tap beside it closes it (touch screens have no pointer leaving).
+    const onDown = (e: PointerEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false)
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown)
+    }
   }, [open])
   const value = network ? `↓ ${formatBitrate(network.rx_kbps)} ↑ ${formatBitrate(network.tx_kbps)}` : '—'
   return (
     <div
+      ref={box}
       className="relative hidden xl:flex"
-      onPointerEnter={(e) => e.pointerType === 'mouse' && show()}
-      onPointerLeave={(e) => e.pointerType === 'mouse' && hide()}
-      onFocus={show}
-      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && hide()}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'mouse') return
+        inside.current = true
+        show()
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== 'mouse') return
+        inside.current = false
+        hide()
+      }}
+      // Keyboard focus only: a click or a tap also gives the focus, and the
+      // click then toggled the bubble shut at once.
+      onFocus={(e) => e.target.matches(':focus-visible') && show()}
+      // Focus leaving for the page (a click on the chart) while the mouse
+      // is still over the bubble keeps it open.
+      onBlur={(e) => !inside.current && !e.currentTarget.contains(e.relatedTarget as Node | null) && hide()}
     >
       <button
         type="button"
         aria-expanded={open}
         aria-label={t('network.label')}
-        onClick={() => (open ? setOpen(false) : show())}
+        // The mouse already opened it by hovering: a click keeps it open.
+        onClick={() => (open && !inside.current ? setOpen(false) : show())}
         className="flex items-baseline gap-1.5 rounded px-1 hover:bg-card"
       >
         <span className="text-xs text-muted">{t('network.label')}</span>
