@@ -5,6 +5,11 @@ précautions) sont sur la page de chaque
 [release](https://github.com/Guiyomee/RustNVR/releases). Versions
 « calendrier » : année.mois.numéro dans le mois.
 
+## 2027.1.101 (fork, 2027-01-01)
+
+### Nouveautés
+- **Installer rclone depuis l'interface** : rclone absent, le choix « Service en ligne (rclone) » d'une sauvegarde et l'onglet Destinations proposent « Installer rclone ». RustNVR, qui tourne sans droits root, le demande au système (nouvelle unité `rustnvr-rclone.path`, posée par `install.sh` et par la mise à jour), qui installe le paquet `rclone` ; l'avancement et, en cas d'échec, la fin de la sortie s'affichent. Les services en ligne sont disponibles juste après, **sans redémarrer** RustNVR (rclone est cherché à nouveau tant qu'il manque). Hors `install.sh`, la commande à taper et « Vérifier à nouveau ». Docker : rien ne change, l'image a déjà rclone.
+
 ## 2026.12.311 (fork, 2026-12-31)
 
 ### Changements

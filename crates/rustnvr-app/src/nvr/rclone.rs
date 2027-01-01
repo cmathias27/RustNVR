@@ -1,7 +1,10 @@
 //! rclone, optional: detected at the start (`rclone version`, program
-//! `RUSTNVR_RCLONE` or `rclone`), its services in `rclone.ui.conf` next to
-//! the configuration file. The daemon is started at the first use
-//! ([`rustnvr_backup::Rclone`]); the API is translated here.
+//! `RUSTNVR_RCLONE` or `rclone`), and again while it is absent, each time
+//! the interface asks (`GET /rclone`): installed from the interface
+//! (`POST /rclone/install`) or by hand, it is used without a restart. Its
+//! services are in `rclone.ui.conf` next to the configuration file. The
+//! daemon is started at the first use ([`rustnvr_backup::Rclone`]); the API
+//! is translated here.
 
 use super::Shared;
 use rustnvr_api::{
@@ -15,11 +18,21 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// rclone when it works and RustNVR has a configuration file, or why not.
+/// rclone when it works and RustNVR has a configuration file, or why not
+/// (at the start: says so in the log).
 pub(super) async fn detect(config_file: Option<&Path>) -> Result<Arc<Rclone>, String> {
+    let found = find(config_file).await;
+    if found.is_err() {
+        info!(rclone = %rustnvr_backup::rclone::program().display(), "rclone not found: backups to online services unavailable");
+    }
+    found
+}
+
+/// [`detect`], without a word in the log (asked again and again while
+/// rclone is being installed).
+async fn find(config_file: Option<&Path>) -> Result<Arc<Rclone>, String> {
     let program = rustnvr_backup::rclone::program();
     if !rustnvr_backup::rclone::works(program.as_os_str()).await {
-        info!(rclone = %program.display(), "rclone not found: backups to online services unavailable");
         return Err(
             "rclone n'est pas installé sur le serveur (paquet « rclone », ou RUSTNVR_RCLONE)"
                 .to_owned(),
@@ -36,6 +49,31 @@ pub(super) async fn detect(config_file: Option<&Path>) -> Result<Arc<Rclone>, St
     ))
 }
 
+/// rclone now, or why it cannot be used.
+pub(super) fn current(shared: &Shared) -> Result<Arc<Rclone>, String> {
+    shared
+        .rclone
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// rclone, looked for again when it was absent (installed since).
+async fn found_again(shared: &Shared) -> Result<Arc<Rclone>, String> {
+    if let Ok(r) = current(shared) {
+        return Ok(r);
+    }
+    let found = find(shared.config_file.as_deref()).await?;
+    let mut slot = shared.rclone.write().unwrap_or_else(|e| e.into_inner());
+    // Found by another request meanwhile: keep that one.
+    if let Ok(r) = &*slot {
+        return Ok(r.clone());
+    }
+    info!("rclone found: backups to online services available");
+    *slot = Ok(found.clone());
+    Ok(found)
+}
+
 /// The error of the API.
 fn control(e: TargetError) -> ControlError {
     match e.kind {
@@ -45,11 +83,8 @@ fn control(e: TargetError) -> ControlError {
     }
 }
 
-fn rclone(shared: &Shared) -> Result<&Arc<Rclone>, ControlError> {
-    shared
-        .rclone
-        .as_ref()
-        .map_err(|why| ControlError::Invalid(why.clone()))
+fn rclone(shared: &Shared) -> Result<Arc<Rclone>, ControlError> {
+    current(shared).map_err(ControlError::Invalid)
 }
 
 fn step(s: Step) -> RcloneStep {
@@ -86,13 +121,13 @@ fn step(s: Step) -> RcloneStep {
 
 /// `GET /rclone`.
 pub(super) async fn view(shared: &Shared) -> RcloneView {
-    let r = match &shared.rclone {
+    let r = match found_again(shared).await {
         Ok(r) => r,
         Err(why) => {
             return RcloneView {
                 available: false,
-                problem: Some(why.clone()),
-                remotes: Vec::new(),
+                problem: Some(why),
+                ..RcloneView::default()
             };
         }
     };
@@ -107,11 +142,12 @@ pub(super) async fn view(shared: &Shared) -> RcloneView {
                     kind: r.kind,
                 })
                 .collect(),
+            ..RcloneView::default()
         },
         Err(e) => RcloneView {
             available: true,
             problem: Some(e.message),
-            remotes: Vec::new(),
+            ..RcloneView::default()
         },
     }
 }

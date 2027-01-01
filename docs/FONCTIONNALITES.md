@@ -74,7 +74,9 @@ résumé est dans le [README](../README.fr.md) ; les limites connues aussi.
   dossiers temporaires ; ⚠ pas encore depuis S3 ni un autre RustNVR réel.
 - Sauvegarde vers **un service en ligne par rclone** (Google Drive,
   OneDrive, Dropbox, pCloud, WebDAV, SFTP… tous les services de rclone),
-  rclone étant installé sur le serveur (il l'est dans l'image Docker) : les
+  rclone étant installé sur le serveur (il l'est dans l'image Docker ;
+  absent d'une installation faite par `install.sh`, un bouton « Installer
+  rclone » le fait installer par le système, sans redémarrage) : les
   services se configurent dans Sauvegarde → Destinations, par les questions de rclone lui-même présentées en
   formulaire, **sans SSH**, connexion OAuth comprise (ouvrir la page du
   service, accepter, coller l'adresse de la page d'arrivée). Toujours

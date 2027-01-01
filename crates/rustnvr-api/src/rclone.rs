@@ -4,7 +4,9 @@
 //! ([`crate::NvrControl::rclone`] and the others). No secret of a service
 //! is ever answered.
 
-use crate::control::{RcloneAuthorize, RcloneProvider, RcloneStep, RcloneTest, RcloneView};
+use crate::control::{
+    RcloneAuthorize, RcloneInstall, RcloneProvider, RcloneStep, RcloneTest, RcloneView,
+};
 use crate::routes::{ApiError, control};
 use crate::state::ApiState;
 use axum::Json;
@@ -33,7 +35,77 @@ pub(crate) async fn view(
     principal: Admin,
 ) -> Result<Json<RcloneView>, ApiError> {
     admin_only(&principal)?;
-    Ok(Json(control(&state)?.rclone().await?))
+    let view = control(&state)?.rclone().await?;
+    Ok(Json(with_install(&state, view).await))
+}
+
+/// The view with what concerns installing rclone from here. rclone found
+/// (maybe just installed): the capability follows.
+async fn with_install(state: &ApiState, mut view: RcloneView) -> RcloneView {
+    if view.available {
+        state.set_rclone_available(true);
+    }
+    let (can_install, last) = tokio::task::spawn_blocking(|| {
+        (
+            crate::self_update::rclone::available(),
+            crate::self_update::rclone::state(),
+        )
+    })
+    .await
+    .unwrap_or((false, None));
+    view.install = RcloneInstall {
+        can_install,
+        state: last,
+    };
+    view
+}
+
+/// An installation asked from here does not wait for another this long.
+const INSTALL_RUNNING_MS: i64 = 15 * 60_000;
+
+/// `POST /rclone/install`: asks root to install rclone (installation made
+/// by `install.sh` only; the Docker image has it).
+pub(crate) async fn install(
+    State(state): State<Arc<ApiState>>,
+    principal: Admin,
+) -> Result<(StatusCode, Json<RcloneView>), ApiError> {
+    admin_only(&principal)?;
+    let control = control(&state)?;
+    if control.rclone().await?.available {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "rclone est déjà installé",
+        ));
+    }
+    let asked = tokio::task::spawn_blocking(|| {
+        use crate::self_update::rclone;
+        if !rclone::available() {
+            return Err(ApiError::bad_request(
+                "installation de rclone depuis l'interface impossible ici : installez le paquet rclone sur le serveur, en root (apt install rclone)",
+            ));
+        }
+        let now = crate::state::unix_ms(std::time::SystemTime::now());
+        let running = rclone::state().is_some_and(|s| {
+            s.state == "running" && s.at_ms.is_some_and(|at| now - at < INSTALL_RUNNING_MS)
+        });
+        if rclone::pending() || running {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "conflict",
+                "l'installation de rclone est déjà en cours",
+            ));
+        }
+        rclone::request().map_err(|e| {
+            ApiError::unavailable(format!("demande d'installation de rclone impossible : {e}"))
+        })
+    })
+    .await
+    .map_err(|e| ApiError::unavailable(e.to_string()))?;
+    asked?;
+    tracing::info!("rclone installation asked from the interface");
+    let view = control.rclone().await?;
+    Ok((StatusCode::ACCEPTED, Json(with_install(&state, view).await)))
 }
 
 /// `GET /rclone/providers`: the types of services.
@@ -98,7 +170,8 @@ pub(crate) async fn delete(
     Path(name): Path<String>,
 ) -> Result<Json<RcloneView>, ApiError> {
     admin_only(&principal)?;
-    Ok(Json(control(&state)?.rclone_delete(name).await?))
+    let view = control(&state)?.rclone_delete(name).await?;
+    Ok(Json(with_install(&state, view).await))
 }
 
 /// `POST /rclone/remotes/{name}/test`.

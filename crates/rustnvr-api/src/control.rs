@@ -1426,6 +1426,18 @@ pub struct RcloneView {
     pub problem: Option<String>,
     /// The services configured.
     pub remotes: Vec<RcloneRemote>,
+    /// Installing rclone from the interface (filled by the API).
+    pub install: RcloneInstall,
+}
+
+/// Installing rclone from the interface (`POST /api/v1/rclone/install`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RcloneInstall {
+    /// rclone can be installed from here (an installation made by
+    /// `install.sh`; not Docker, whose image has it).
+    pub can_install: bool,
+    /// The last installation asked, if any.
+    pub state: Option<crate::dto::InstallState>,
 }
 
 /// An online service configured for rclone.

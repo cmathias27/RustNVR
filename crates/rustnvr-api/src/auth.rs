@@ -745,6 +745,8 @@ fn refused_to_tokens(path: &str) -> Option<&'static str> {
         )
     } else if path == "/api/v1/updates/install" {
         Some("un jeton d'API ne peut pas installer de version")
+    } else if path == "/api/v1/rclone/install" {
+        Some("un jeton d'API ne peut pas installer de programme")
     } else {
         None
     }
@@ -1951,6 +1953,7 @@ mod tests {
             "/api/v1/backup/restore",
             "/api/v1/backup/auto/run",
             "/api/v1/updates/install",
+            "/api/v1/rclone/install",
             "/api/v1/users/anne",
             "/api/v1/auth/tokens",
         ] {

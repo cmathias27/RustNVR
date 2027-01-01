@@ -55,7 +55,9 @@ export function BackupPage() {
   const blocked = demo ? t('common.notAvailableInDemoMode2') : readOnly || (user && user.role !== 'admin') ? t('common.administratorsOnly') : null
   const jobsOn = Boolean(capabilities?.backup_jobs) && !blocked
   const restoreOn = Boolean(capabilities?.restore)
-  const rcloneOn = Boolean(capabilities?.rclone)
+  // `capabilities.rclone` says whether rclone worked at the start; asked here
+  // while absent, `GET /rclone` finds it once installed (and can install it).
+  const rcloneOn = Boolean(capabilities?.backup_jobs)
   const requested = query.get('tab')
   const tab: Tab = (TABS as readonly string[]).includes(requested ?? '') ? (requested as Tab) : 'jobs'
   const choose = (next: Tab) => navigate(next === 'jobs' ? '/backup' : `/backup?tab=${next}`, { replace: true })
@@ -73,7 +75,7 @@ export function BackupPage() {
     .map((c) => ({ id: c.id, name: c.name ?? c.id }))
 
   const readServices = () => {
-    if (rcloneOn && !blocked) getRclone().then(setServices, (e) => setServices({ available: true, problem: describeError(e), remotes: [] }))
+    if (rcloneOn && !blocked) getRclone().then(setServices, (e) => setServices({ available: true, problem: describeError(e), remotes: [], install: { can_install: false, state: null } }))
   }
   useEffect(() => readServices(), [rcloneOn, blocked])
   // The state of the jobs moves: read again while the page is open.
@@ -92,7 +94,7 @@ export function BackupPage() {
     const timer = window.setInterval(() => void read(), REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [jobsOn])
-  const remotes = rcloneOn ? { available: services?.available ?? false, names: services?.remotes.map((r) => r.name) ?? [] } : { available: false, names: [] }
+  const remotes = rcloneOn ? { available: services?.available ?? false, names: services?.remotes.map((r) => r.name) ?? [], view: services, refresh: readServices } : { available: false, names: [] }
 
   const header = <PageHeader title={t('settings.backup')} description={t('backupPage.description')} />
   if (capabilities && !capabilities.backup)

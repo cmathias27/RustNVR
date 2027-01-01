@@ -9,6 +9,10 @@
 //! restarts RustNVR. Its state and log go
 //! to [`STATE_DIR`], a folder of root that RustNVR only reads. Docker has no
 //! such unit: the interface shows the commands instead.
+//!
+//! rclone (backups to online services) is asked the same way
+//! ([`rclone`]): `rustnvr-rclone.path` starts `rustnvr-rclone.service`,
+//! which installs the rclone package of the system.
 
 use crate::dto::InstallState;
 use std::path::Path;
@@ -79,16 +83,69 @@ fn parse_state(status: &str, log: &str) -> Option<InstallState> {
 
 /// The state of the last update asked from the interface, if any. Blocking.
 pub(crate) fn state() -> Option<InstallState> {
+    read_state(REQUEST, "status", "log")
+}
+
+/// The state written by root in `STATE_DIR/<status_file>`, `requested`
+/// while `request` waits for root. Blocking.
+fn read_state(request: &str, status_file: &str, log_file: &str) -> Option<InstallState> {
     let dir = Path::new(STATE_DIR);
-    let status = std::fs::read_to_string(dir.join("status")).ok()?;
-    let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    let waiting = Path::new(request).exists();
+    let Ok(status) = std::fs::read_to_string(dir.join(status_file)) else {
+        // Asked for the first time, root has not written anything yet.
+        return waiting.then(|| InstallState {
+            state: "requested".to_owned(),
+            version: None,
+            at_ms: None,
+            message: None,
+        });
+    };
+    let log = std::fs::read_to_string(dir.join(log_file)).unwrap_or_default();
     let mut state = parse_state(&status, &log)?;
     // Asked but not started yet: the request is still there.
-    if Path::new(REQUEST).exists() && state.state != "running" {
+    if waiting && state.state != "running" {
         state.state = "requested".to_owned();
         state.message = None;
     }
     Some(state)
+}
+
+/// rclone asked from the interface: RustNVR writes
+/// `/var/lib/rustnvr/rclone-request` (its content is not read), root installs the `rclone` package of the
+/// system (`rustnvr-update --install-rclone`).
+pub(crate) mod rclone {
+    use super::InstallState;
+    use std::path::Path;
+
+    /// The request, written by RustNVR.
+    const REQUEST: &str = "/var/lib/rustnvr/rclone-request";
+    /// Present when `install.sh` set it up.
+    const PATH_UNIT: &str = "/etc/systemd/system/rustnvr-rclone.path";
+
+    /// Whether rclone can be installed from here: a service of
+    /// `install.sh` from 2027.1.101 on.
+    pub(crate) fn available() -> bool {
+        std::env::var_os("INVOCATION_ID").is_some()
+            && !Path::new("/.dockerenv").exists()
+            && Path::new(PATH_UNIT).exists()
+    }
+
+    /// Asks root to install rclone. Blocking (file system).
+    pub(crate) fn request() -> std::io::Result<()> {
+        let tmp = format!("{REQUEST}.tmp");
+        std::fs::write(&tmp, "rclone\n")?;
+        std::fs::rename(&tmp, REQUEST)
+    }
+
+    /// Whether a request waits for root to take it. Blocking.
+    pub(crate) fn pending() -> bool {
+        Path::new(REQUEST).exists()
+    }
+
+    /// The state of the last installation asked, if any. Blocking.
+    pub(crate) fn state() -> Option<InstallState> {
+        super::read_state(REQUEST, "rclone-status", "rclone-log")
+    }
 }
 
 /// Whether a request waits for root to take it. Blocking.

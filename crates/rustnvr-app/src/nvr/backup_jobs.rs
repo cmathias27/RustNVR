@@ -865,9 +865,9 @@ pub(super) async fn target_for(
             ))
         }
         BackupTargetConfig::Rclone { remote, path } => {
-            let rclone = shared.rclone.as_ref().map_err(Clone::clone)?;
+            let rclone = super::rclone::current(shared)?;
             Ok(Arc::new(
-                RcloneTarget::new(rclone.clone(), remote, path)
+                RcloneTarget::new(rclone, remote, path)
                     .await
                     .map_err(|e| e.message)?,
             ))

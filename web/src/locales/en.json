@@ -3056,5 +3056,14 @@
   "unsaved.title": "Changes not saved",
   "unsaved.message": "Some settings were changed but not saved. Leave anyway? Those changes will be lost.",
   "unsaved.leave": "Leave without saving",
-  "unsaved.stay": "Stay"
+  "unsaved.stay": "Stay",
+  "rclone.install": "Install rclone",
+  "rclone.installRetry": "Try again",
+  "rclone.installHelp": "RustNVR asks the system to install the rclone package (a few minutes, Internet access needed). No restart: online services become available right after.",
+  "rclone.installByHand": "Install it on the server, as root, then check again:",
+  "rclone.checkAgain": "Check again",
+  "rclone.installRequested": "Installation of rclone asked, waiting for the system…",
+  "rclone.installRunning": "Installing rclone…",
+  "rclone.installFailed": "The installation of rclone failed:",
+  "rclone.installDoneNotFound": "rclone was installed, but RustNVR does not find it (RUSTNVR_RCLONE?)."
 }

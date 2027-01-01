@@ -1590,6 +1590,13 @@ export interface RcloneView {
   /** Why the services cannot be used now. */
   problem: string | null
   remotes: { name: string; type: string }[]
+  /** Installing rclone from the interface (`POST /rclone/install`). */
+  install: {
+    /** Possible here: an installation made by install.sh (not Docker, whose image has rclone). */
+    can_install: boolean
+    /** The last installation asked, if any (`version` always null). */
+    state: InstallState | null
+  }
 }
 
 /** A type of service rclone knows (`GET /rclone/providers`). */
