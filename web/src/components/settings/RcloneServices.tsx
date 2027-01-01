@@ -110,7 +110,7 @@ function Answer({ q, value, onChange }: { q: RcloneQuestion; value: string; onCh
   if (q.kind === 'choice' && q.exclusive)
     return (
       <select className={inputCls} value={value} onChange={(e) => onChange(e.target.value)}>
-        {!q.required && <option value="">{t('rclone.empty')}</option>}
+        {q.kept ? <option value="">{t('rclone.keptPlaceholder')}</option> : !q.required && <option value="">{t('rclone.empty')}</option>}
         {q.examples.map((e) => (
           <option key={e.value} value={e.value}>
             {e.help ? `${e.value} — ${e.help.split('\n')[0]}` : e.value}
@@ -175,20 +175,24 @@ export function AddService({ taken, edit, onDone, onCancel }: { taken: string[];
   }
   const start = () => run(async () => show(await createRcloneRemote(name, type)))
   // Modified: its first question at once.
-  useEffect(() => {
+  const reopen = () => {
     if (edit) void run(async () => show(await editRcloneRemote(edit.name)))
+  }
+  useEffect(() => {
+    reopen()
     // Once, when opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const answer = (result: string) => run(async () => {
-    if (step) show(await answerRclone(name, step.state, result))
+    if (step) show(await answerRclone(name, step.state, result, Boolean(step.question?.kept) && result === ''))
   })
   // The values rclone proposes, until a question needs an answer.
   const defaults = () =>
     run(async () => {
       let s = step
-      while (s && s.question && s.question.kind !== 'oauth' && !(s.question.required && s.question.default === '' && !s.question.kept)) {
-        s = await answerRclone(name, s.state, s.question.default)
+      // Stops before reconnecting an account too: its answer is the person's.
+      while (s && s.question && s.question.kind !== 'oauth' && s.question.name !== 'config_refresh_token' && !(s.question.required && s.question.default === '' && !s.question.kept)) {
+        s = await answerRclone(name, s.state, s.question.default, s.question.kept && s.question.default === '')
         if (s.error) break
       }
       if (s) show(s)
@@ -217,7 +221,13 @@ export function AddService({ taken, edit, onDone, onCancel }: { taken: string[];
       {edit && <p className="text-xs text-muted">{t('rclone.editIntro')}</p>}
       {!step ? (
         edit ? (
-          <p className="text-sm text-muted">{t('common.loading')}</p>
+          error && !busy ? (
+            <Button size="sm" disabledReason={wait} onClick={reopen}>
+              {t('rclone.checkAgain')}
+            </Button>
+          ) : (
+            <p className="text-sm text-muted">{t('common.loading')}</p>
+          )
         ) : (
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">
@@ -342,7 +352,7 @@ export function RcloneServices({ view, onChanged }: { view: RcloneView; onChange
                       <Button size="sm" icon={<Wifi className="size-3.5" />} disabledReason={wait} onClick={() => void test(r.name)}>
                         {t('rclone.test')}
                       </Button>
-                      <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait} onClick={() => setForget(r.name)}>
+                      <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabledReason={wait ?? (editing === r.name ? t('rclone.editingNow') : null)} onClick={() => setForget(r.name)}>
                         {t('rclone.delete')}
                       </Button>
                     </div>

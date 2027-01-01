@@ -500,8 +500,9 @@ export const getRclone = () => apiGet<RcloneView>('/rclone', 45_000)
 export const installRclone = () => apiSend<RcloneView>('POST', '/rclone/install', undefined, 45_000)
 export const getRcloneProviders = () => apiGet<RcloneProvider[]>('/rclone/providers', 45_000)
 export const createRcloneRemote = (name: string, type: string) => apiSend<RcloneStep>('POST', '/rclone/remotes', { name, type }, 70_000)
-export const answerRclone = (name: string, state: string, result: string) =>
-  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/answer`, { state, result }, 70_000)
+/** `keep`: an empty `result` keeps the secret set already (refused when RustNVR no longer knows it). */
+export const answerRclone = (name: string, state: string, result: string, keep = false) =>
+  apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/answer`, { state, result, keep }, 70_000)
 /** Modifies a service: its current values proposed, secrets kept, the connection offered again. */
 export const editRcloneRemote = (name: string) => apiSend<RcloneStep>('POST', `${rcloneRemote(name)}/edit`, undefined, 70_000)
 export const deleteRcloneRemote = (name: string) => apiSend<RcloneView>('DELETE', rcloneRemote(name), undefined, 45_000)

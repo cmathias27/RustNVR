@@ -1751,9 +1751,12 @@ recopiée dans le journal. **Aucun secret** d'un service n'est renvoyé.
   `secret`, `token`, `pass`, `key` ou `credentials`) n'est jamais renvoyé :
   `kept` vrai, `default` vide, et une réponse vide le garde tel quel.
   Annuler ne supprime pas le service ; les réponses déjà données restent.
-- `POST /rclone/remotes/{nom}/answer` `{ "state", "result" }` → `RcloneStep`.
-  Une réponse à une question `password` est masquée par rclone
-  (`core/obscure`) avant d'être écrite.
+- `POST /rclone/remotes/{nom}/answer` `{ "state", "result", "keep"? }` →
+  `RcloneStep`. Une réponse à une question `password` est masquée par rclone
+  (`core/obscure`) avant d'être écrite. `keep` (faux par défaut) : un
+  `result` vide sur une question `kept` garde le secret actuel ; si RustNVR
+  ne le connaît plus (redémarré, autre page passée à la suite), la réponse
+  est refusée (400) plutôt que d'effacer le secret.
 - `RcloneStep` : `{ "state": "…", "question": RcloneQuestion | null,
   "error": null | "…", "done": false }`. `done` vrai : le service est
   configuré. `error` sans `question` : la réponse est refusée, la même

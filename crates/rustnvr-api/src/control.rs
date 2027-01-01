@@ -463,12 +463,14 @@ pub trait NvrControl: Send + Sync {
         name: String,
         kind: String,
     ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
-    /// Answers `result` to the question of `state` of service `name`.
+    /// Answers `result` to the question of `state` of service `name`;
+    /// `keep`: an empty `result` keeps the secret set already.
     fn rclone_answer(
         &self,
         name: String,
         state: String,
         result: String,
+        keep: bool,
     ) -> BoxFuture<'_, Result<RcloneStep, ControlError>>;
     /// Removes service `name` (what it holds stays there).
     fn rclone_delete(&self, name: String) -> BoxFuture<'_, Result<RcloneView, ControlError>>;

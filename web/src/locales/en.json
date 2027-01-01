@@ -3071,5 +3071,6 @@
   "rclone.editing": "Modify « {name} »",
   "rclone.editIntro": "rclone's questions again, with the current settings proposed: change what you need (another client_id…), « Accept the proposed values » keeps the rest. At the end, rclone offers to connect the account again (config_refresh_token: yes to reconnect, no to keep the connection). Answers given are saved as you go.",
   "rclone.keptPlaceholder": "unchanged",
-  "rclone.keptHelp": "Set already, not shown: leave empty to keep it."
+  "rclone.keptHelp": "Set already, not shown: leave empty to keep it.",
+  "rclone.editingNow": "Being modified: finish or cancel first"
 }

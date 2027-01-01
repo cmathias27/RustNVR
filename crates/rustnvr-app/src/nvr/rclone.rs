@@ -185,9 +185,10 @@ pub(super) async fn answer(
     name: &str,
     state: &str,
     result: &str,
+    keep: bool,
 ) -> Result<RcloneStep, ControlError> {
     let s = rclone(shared)?
-        .answer(name, state, result)
+        .answer_keeping(name, state, result, keep)
         .await
         .map_err(control)?;
     if s.done() {

@@ -141,6 +141,10 @@ pub(crate) async fn create(
 pub(crate) struct Answer {
     state: String,
     result: String,
+    /// Empty `result` on a secret set already: keep it (refused when it
+    /// is not known any more, rather than cleared).
+    #[serde(default)]
+    keep: bool,
 }
 
 /// `POST /rclone/remotes/{name}/answer`: the next question, or the end.
@@ -153,7 +157,7 @@ pub(crate) async fn answer(
     admin_only(&principal)?;
     Ok(Json(
         control(&state)?
-            .rclone_answer(name, input.state, input.result)
+            .rclone_answer(name, input.state, input.result, input.keep)
             .await?,
     ))
 }

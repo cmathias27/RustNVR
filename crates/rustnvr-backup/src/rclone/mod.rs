@@ -216,12 +216,33 @@ struct ConfigOut {
 }
 
 /// Whether option `name` holds a secret (`client_secret`, `token`,
-/// `pass`, `secret_access_key`, `service_account_credentials`…): its
-/// current value is never shown.
+/// `pass`, `secret_access_key`, `service_account_credentials`, azureblob
+/// `sas_url`, storj `access_grant`, http `headers`…): its current value is
+/// never shown.
 fn secret_name(name: &str) -> bool {
-    ["secret", "token", "pass", "key", "credentials"]
-        .iter()
-        .any(|w| name.contains(w))
+    [
+        "secret",
+        "token",
+        "pass",
+        "key",
+        "credentials",
+        "sas",
+        "grant",
+        "header",
+        "authorization",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+}
+
+/// Whether address `value` carries a user and password
+/// (`https://user:pass@host/`).
+fn has_credentials(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
 }
 
 /// A failed call of rclone's remote control.
@@ -390,7 +411,7 @@ pub struct Rclone {
     /// The secret set already of the question asked last, by service
     /// (state, value as rclone keeps it): given back for an empty answer,
     /// never to the interface.
-    kept: std::sync::Mutex<std::collections::HashMap<String, (String, Secret)>>,
+    kept: std::sync::Mutex<std::collections::HashMap<(String, String), Secret>>,
     oauth: Mutex<Option<Pending>>,
     generation: std::sync::atomic::AtomicU64,
 }
@@ -678,6 +699,7 @@ impl Rclone {
         if self.remote_kind(name).await?.is_none() {
             return Err(TargetError::not_found(name));
         }
+        self.forget(name);
         let out = self
             .config_call(
                 "config/update",
@@ -693,6 +715,20 @@ impl Rclone {
 
     /// Answers `result` to the question of `state` for service `name`.
     pub async fn answer(&self, name: &str, state: &str, result: &str) -> Result<Step, TargetError> {
+        self.answer_keeping(name, state, result, false).await
+    }
+
+    /// [`Self::answer`]; with `keep`, an empty `result` keeps the secret
+    /// set already for that question, and fails rather than clear it when
+    /// it is not known here any more (RustNVR restarted, another page
+    /// went on).
+    pub async fn answer_keeping(
+        &self,
+        name: &str,
+        state: &str,
+        result: &str,
+        keep: bool,
+    ) -> Result<Step, TargetError> {
         check_name(name)?;
         if self.remote_kind(name).await?.is_none() {
             return Err(TargetError::not_found(name));
@@ -706,12 +742,16 @@ impl Rclone {
             self.kept
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(name)
-                .filter(|(s, _)| s == state)
-                .map(|(_, v)| v.expose().to_owned())
+                .get(&(name.to_owned(), state.to_owned()))
+                .map(|v| v.expose().to_owned())
         } else {
             None
         };
+        if kept.is_none() && keep && result.is_empty() {
+            return Err(TargetError::other(
+                "rclone : valeur actuelle oubliée, recommencez la modification",
+            ));
+        }
         if let Some(value) = kept {
             let out = self.update(name, state, &value).await?;
             return self.step(name, out).await;
@@ -811,17 +851,13 @@ impl Rclone {
             let secret = o.is_password
                 || (matches!(kind, QuestionKind::Text | QuestionKind::Choice)
                     && secret_name(&o.name));
+            let secret = secret || (o.name.contains("url") && has_credentials(&o.default_str));
             let kept = secret && !o.default_str.is_empty();
-            {
-                let mut map = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-                if kept {
-                    map.insert(
-                        name.to_owned(),
-                        (c.state.clone(), Secret::new(o.default_str.clone())),
-                    );
-                } else {
-                    map.remove(name);
-                }
+            if kept {
+                self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    (name.to_owned(), c.state.clone()),
+                    Secret::new(o.default_str.clone()),
+                );
             }
             Question {
                 name: o.name,
@@ -835,13 +871,18 @@ impl Rclone {
                 kept,
             }
         });
-        if let Some(q) = &question {
-            let mut passwords = self.passwords.lock().unwrap_or_else(|e| e.into_inner());
-            if q.kind == QuestionKind::Password {
-                passwords.insert(name.to_owned(), c.state.clone());
-            } else {
-                passwords.remove(name);
+        match &question {
+            Some(q) => {
+                let mut passwords = self.passwords.lock().unwrap_or_else(|e| e.into_inner());
+                if q.kind == QuestionKind::Password {
+                    passwords.insert(name.to_owned(), c.state.clone());
+                } else {
+                    passwords.remove(name);
+                }
             }
+            // Done (or stopped): nothing of it kept here.
+            None if c.error.is_empty() => self.forget(name),
+            None => {}
         }
         Step {
             state: c.state,
@@ -850,9 +891,22 @@ impl Rclone {
         }
     }
 
+    /// Forgets what the conversation of service `name` left here.
+    fn forget(&self, name: &str) {
+        self.kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(n, _), _| n != name);
+        self.passwords
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+    }
+
     /// Removes service `name` (what it holds stays there).
     pub async fn delete(&self, name: &str) -> Result<(), TargetError> {
         check_name(name)?;
+        self.forget(name);
         self.authorize_args
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -997,6 +1051,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn secrets_are_recognised() {
+        for name in [
+            "pass",
+            "client_secret",
+            "token",
+            "sas_url",
+            "access_grant",
+            "headers",
+        ] {
+            assert!(secret_name(name), "{name}");
+        }
+        for name in ["host", "user", "client_id", "url", "region"] {
+            assert!(!secret_name(name), "{name}");
+        }
+        assert!(has_credentials("https://bob:x@dav.example.net/a"));
+        assert!(!has_credentials("https://dav.example.net/a@b"));
+        assert!(!has_credentials("dav.example.net"));
+    }
+
+    #[test]
     fn messages_lose_passwords() {
         assert_eq!(
             safe_message("GET https://bob:s3cret@dav.example.net/x failed"),
@@ -1113,6 +1187,13 @@ pub(crate) mod tests {
                 }
                 "pass" => {
                     assert!(q.kept && q.default.is_empty(), "{q:?}");
+                    // Not known for another state: refused, not cleared.
+                    assert!(
+                        rclone
+                            .answer_keeping("nas", "ailleurs", "", true)
+                            .await
+                            .is_err()
+                    );
                     String::new()
                 }
                 _ => q.default.clone(),
