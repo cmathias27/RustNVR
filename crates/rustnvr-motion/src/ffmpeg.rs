@@ -20,8 +20,11 @@ use tokio::sync::broadcast::error::RecvError;
 const MAX_CONCURRENT_SNAPSHOTS: usize = 2;
 /// A snapshot taking longer is abandoned.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Largest FFmpeg output accepted for a snapshot (one JPEG per decoded picture).
+/// Largest FFmpeg output accepted for a snapshot: a JPEG, or one raw picture
+/// of a live stream (an 8K 4:2:0 picture is about 50 MB).
 const MAX_SNAPSHOT_OUTPUT: usize = 64 << 20;
+/// Longest header line of a raw picture stream (YUV4MPEG2), or of a frame.
+const MAX_Y4M_LINE: u64 = 256;
 
 static SNAPSHOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_SNAPSHOTS);
 
@@ -82,12 +85,6 @@ pub fn grey_args(fps: u32, w: u32, h: u32) -> Vec<String> {
     a
 }
 
-/// Arguments writing every decoded picture as a JPEG on stdout.
-///
-/// The caller keeps the last one. Selecting it by number would be fragile:
-/// the decoder may drop pictures (H.265 pictures following a CRA key frame
-/// that reference the previous group of pictures). JPEG needs full-range
-/// YUV, which recent FFmpeg versions no longer convert implicitly.
 /// FFmpeg filters blacking out the privacy masks (`[x1, y1, x2, y2]`,
 /// picture fractions), joined with commas; empty without masks. Each box is
 /// rounded outwards to whole pixels: a mask never leaves a line of its edge
@@ -108,8 +105,14 @@ pub fn mask_filters(masks: &[[f32; 4]]) -> String {
         .join(",")
 }
 
-fn snapshot_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    picture_args(base_args(), max_width, masks, None)
+/// Arguments decoding every picture of the fMP4 input to raw pictures
+/// (YUV4MPEG2) on stdout, as they are: no filter, so the cost is the
+/// decoding only. The stream header gives the real size of the pictures, the
+/// pixel format and the colour range (full-range cameras stay full range).
+fn raw_pictures_args() -> Vec<String> {
+    let mut a = base_args();
+    a.extend(["-f", "yuv4mpegpipe", "pipe:1"].map(str::to_owned));
+    a
 }
 
 /// Smallest side of a zoomed picture, in pixels of the stream: about what
@@ -165,14 +168,13 @@ pub async fn zoomed_jpeg(
     let Some(region) = zoom_region(area, width, height) else {
         return Ok(None);
     };
-    let args = picture_args(base_args(), max_width, masks, Some(region));
-    Ok(Some((jpeg_from(ffmpeg, &args, input).await?, region)))
+    let jpeg = last_picture_jpeg(ffmpeg, input, max_width, masks, Some(region)).await?;
+    Ok(Some((jpeg, region)))
 }
 
-/// Arguments reading one JPEG (a photo given by the camera) on stdin and
-/// writing it back at most `max_width` wide, `masks` blacked out.
-fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    let input = [
+/// Arguments reading one picture in `format` on stdin.
+fn one_picture_input(format: &str) -> Vec<String> {
+    [
         "-hide_banner",
         "-nostats",
         "-loglevel",
@@ -180,22 +182,34 @@ fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
         "-threads",
         "1",
         "-f",
-        "jpeg_pipe",
+        format,
         "-i",
         "pipe:0",
         "-frames:v",
         "1",
-    ];
-    picture_args(
-        input.iter().map(|s| (*s).to_owned()).collect(),
-        max_width,
-        masks,
-        None,
-    )
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Arguments reading one JPEG (a photo given by the camera) on stdin and
+/// writing it back at most `max_width` wide, `masks` blacked out.
+fn photo_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
+    picture_args(one_picture_input("jpeg_pipe"), max_width, masks, None)
+}
+
+/// Arguments reading one raw picture (YUV4MPEG2, see [`raw_pictures_args`])
+/// on stdin and writing it as a JPEG: `masks` blacked out, then the `crop`,
+/// at most `max_width` wide.
+fn raw_jpeg_args(max_width: u32, masks: &[[f32; 4]], crop: Option<[f32; 4]>) -> Vec<String> {
+    picture_args(one_picture_input("yuv4mpegpipe"), max_width, masks, crop)
 }
 
 /// `input` arguments followed by the masks, the `crop` (fractions), the
 /// size and the JPEG output.
+///
+/// JPEG needs full-range YUV, which recent FFmpeg versions no longer convert
+/// implicitly.
 fn picture_args(
     mut a: Vec<String>,
     max_width: u32,
@@ -371,7 +385,180 @@ pub async fn snapshot_jpeg(
     masks: &[[f32; 4]],
 ) -> Result<Bytes, String> {
     let (input, _, _) = tap_input(source)?;
-    jpeg_from(ffmpeg, &snapshot_args(max_width, masks), input).await
+    last_picture_jpeg(ffmpeg, input, max_width, masks, None).await
+}
+
+/// The last picture of `input` (fMP4 from a key frame) as a JPEG.
+///
+/// A first FFmpeg decodes every picture to raw pictures; only the last
+/// complete one is kept (choosing it by number would be fragile: the decoder
+/// may drop pictures, H.265 ones following a CRA key frame that reference
+/// the previous group of pictures). A second FFmpeg encodes it alone:
+/// `masks` blacked out, then the `crop`, at most `max_width` wide. Encoding
+/// every decoded picture as a JPEG to keep the last one made a snapshot of
+/// a main stream take seconds on a small computer.
+async fn last_picture_jpeg(
+    ffmpeg: &str,
+    input: Vec<u8>,
+    max_width: u32,
+    masks: &[[f32; 4]],
+    crop: Option<[f32; 4]>,
+) -> Result<Bytes, String> {
+    let _permit = SNAPSHOTS
+        .acquire()
+        .await
+        .map_err(|_| "captures indisponibles".to_owned())?;
+    let run = async {
+        let mut p = Ffmpeg::spawn(ffmpeg, &raw_pictures_args())?;
+        let mut stdin = p.stdin;
+        // Write while reading, so that neither pipe can fill up and block.
+        let writer = tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+            let _ = stdin.shutdown().await;
+        });
+        let last = last_y4m_picture(&mut p.stdout, MAX_SNAPSHOT_OUTPUT).await;
+        if last.is_err() {
+            // Its output is no longer read: FFmpeg would wait for ever.
+            let _ = p.child.start_kill();
+        }
+        let _ = writer.await;
+        let status = p.child.wait().await.map_err(|e| e.to_string())?;
+        let picture = match last? {
+            Some(picture) => picture,
+            None => {
+                let detail = p
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                return Err(format!(
+                    "FFmpeg n'a pas produit d'image ({status}) {detail}"
+                ));
+            }
+        };
+        run_jpeg(ffmpeg, &raw_jpeg_args(max_width, masks, crop), picture).await
+    };
+    tokio::time::timeout(SNAPSHOT_TIMEOUT, run)
+        .await
+        .map_err(|_| "capture trop longue (délai dépassé)".to_owned())?
+}
+
+/// Bytes of one picture of a YUV4MPEG2 stream, from its `header` line
+/// (`YUV4MPEG2 W… H… C…`). `None` for a header or a pixel format it does
+/// not know.
+fn y4m_picture_len(header: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(header).ok()?;
+    let mut tokens = text.split_ascii_whitespace();
+    if tokens.next()? != "YUV4MPEG2" {
+        return None;
+    }
+    let (mut width, mut height, mut colour) = (None, None, "420jpeg");
+    for t in tokens {
+        if let Some(v) = t.strip_prefix('W') {
+            width = v.parse::<usize>().ok();
+        } else if let Some(v) = t.strip_prefix('H') {
+            height = v.parse::<usize>().ok();
+        } else if let Some(v) = t.strip_prefix('C') {
+            colour = v;
+        }
+    }
+    let (w, h) = (width.filter(|&w| w > 0)?, height.filter(|&h| h > 0)?);
+    // Planes, and how much smaller the two colour planes are (powers of 2).
+    let (planes, shift_x, shift_y, depth) = if let Some(d) = colour.strip_prefix("mono") {
+        (1, 0, 0, d)
+    } else if let Some(d) = colour.strip_prefix("411") {
+        (3, 2, 0, d)
+    } else if let Some(d) = colour.strip_prefix("420") {
+        (3, 1, 1, d)
+    } else if let Some(d) = colour.strip_prefix("422") {
+        (3, 1, 0, d)
+    } else if colour == "444alpha" {
+        (4, 0, 0, "")
+    } else {
+        (3, 0, 0, colour.strip_prefix("444")?)
+    };
+    let bytes = match depth {
+        "" | "jpeg" | "mpeg2" | "paldv" => 1,
+        d => match d.strip_prefix('p').unwrap_or(d).parse::<u32>().ok()? {
+            1..=8 => 1,
+            9..=16 => 2,
+            _ => return None,
+        },
+    };
+    let luma = w.checked_mul(h)?;
+    let colour_plane = w
+        .div_ceil(1 << shift_x)
+        .checked_mul(h.div_ceil(1 << shift_y))?;
+    let samples = match planes {
+        1 => luma,
+        3 => luma.checked_add(colour_plane.checked_mul(2)?)?,
+        _ => luma.checked_mul(4)?,
+    };
+    samples.checked_mul(bytes)
+}
+
+/// Reads a whole YUV4MPEG2 stream and returns its last complete picture as a
+/// one-picture stream (header, `FRAME`, data), ready for FFmpeg. A picture
+/// cut short at the end is ignored. `Ok(None)` without a complete picture.
+/// Two pictures at most are in memory: the last complete one, and the one
+/// being read.
+async fn last_y4m_picture(
+    output: &mut (impl tokio::io::AsyncRead + Unpin),
+    max_len: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut output = BufReader::with_capacity(1 << 16, output);
+    let mut header = Vec::new();
+    (&mut output)
+        .take(MAX_Y4M_LINE)
+        .read_until(b'\n', &mut header)
+        .await
+        .map_err(|e| e.to_string())?;
+    if header.is_empty() {
+        return Ok(None);
+    }
+    let len = header
+        .strip_suffix(b"\n")
+        .and_then(y4m_picture_len)
+        .ok_or_else(|| {
+            let shown = String::from_utf8_lossy(&header);
+            format!("images brutes illisibles ({})", shown.trim())
+        })?;
+    if len > max_len {
+        return Err("capture trop volumineuse".to_owned());
+    }
+    // Every picture is stored after the same prefix, which makes it a
+    // stream of its own.
+    let mut prefix = header;
+    prefix.extend_from_slice(b"FRAME\n");
+    let start = prefix.len();
+    let mut last: Option<Vec<u8>> = None;
+    let mut reading: Option<Vec<u8>> = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        (&mut output)
+            .take(MAX_Y4M_LINE)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !line.starts_with(b"FRAME") || !line.ends_with(b"\n") {
+            // The end, or something else than a picture: stop there.
+            break;
+        }
+        let buf = reading.get_or_insert_with(|| {
+            let mut b = prefix.clone();
+            b.resize(start + len, 0);
+            b
+        });
+        match output.read_exact(&mut buf[start..]).await {
+            Ok(_) => reading = last.replace(reading.take().unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    // Drain what is left, so that FFmpeg ends on its own.
+    let _ = tokio::io::copy(&mut output, &mut tokio::io::sink()).await;
+    Ok(last)
 }
 
 /// The frames kept by `source` since its last key frame as an fMP4 input
@@ -535,42 +722,44 @@ async fn jpeg_from(ffmpeg: &str, args: &[String], input: Vec<u8>) -> Result<Byte
         .acquire()
         .await
         .map_err(|_| "captures indisponibles".to_owned())?;
-    let run = async {
-        let mut p = Ffmpeg::spawn(ffmpeg, args)?;
-        let mut stdin = p.stdin;
-        // Write while reading, so that neither pipe can fill up and block.
-        let writer = tokio::spawn(async move {
-            let _ = stdin.write_all(&input).await;
-            let _ = stdin.shutdown().await;
-        });
-        let mut output = Vec::new();
-        (&mut p.stdout)
-            .take(MAX_SNAPSHOT_OUTPUT as u64 + 1)
-            .read_to_end(&mut output)
-            .await
-            .map_err(|e| e.to_string())?;
-        let _ = writer.await;
-        let status = p.child.wait().await.map_err(|e| e.to_string())?;
-        if output.len() > MAX_SNAPSHOT_OUTPUT {
-            return Err("capture trop volumineuse".to_owned());
-        }
-        match last_jpeg(&output) {
-            Some(jpeg) => Ok(Bytes::copy_from_slice(jpeg)),
-            None => {
-                let detail = p
-                    .last_error
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Err(format!(
-                    "FFmpeg n'a pas produit d'image ({status}) {detail}"
-                ))
-            }
-        }
-    };
-    tokio::time::timeout(SNAPSHOT_TIMEOUT, run)
+    tokio::time::timeout(SNAPSHOT_TIMEOUT, run_jpeg(ffmpeg, args, input))
         .await
         .map_err(|_| "capture trop longue (délai dépassé)".to_owned())?
+}
+
+/// [`jpeg_from`] without its limits (the caller holds a permit and a delay).
+async fn run_jpeg(ffmpeg: &str, args: &[String], input: Vec<u8>) -> Result<Bytes, String> {
+    let mut p = Ffmpeg::spawn(ffmpeg, args)?;
+    let mut stdin = p.stdin;
+    // Write while reading, so that neither pipe can fill up and block.
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(&input).await;
+        let _ = stdin.shutdown().await;
+    });
+    let mut output = Vec::new();
+    (&mut p.stdout)
+        .take(MAX_SNAPSHOT_OUTPUT as u64 + 1)
+        .read_to_end(&mut output)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = writer.await;
+    let status = p.child.wait().await.map_err(|e| e.to_string())?;
+    if output.len() > MAX_SNAPSHOT_OUTPUT {
+        return Err("capture trop volumineuse".to_owned());
+    }
+    match last_jpeg(&output) {
+        Some(jpeg) => Ok(Bytes::copy_from_slice(jpeg)),
+        None => {
+            let detail = p
+                .last_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            Err(format!(
+                "FFmpeg n'a pas produit d'image ({status}) {detail}"
+            ))
+        }
+    }
 }
 
 /// The last complete JPEG of concatenated JPEGs. Entropy-coded data escapes
@@ -710,7 +899,7 @@ mod tests {
     #[test]
     fn masks_are_filled_before_scaling() {
         assert_eq!(mask_filters(&[]), "");
-        let args = snapshot_args(640, &[[0.5, 0.0, 1.0, 0.25]]);
+        let args = raw_jpeg_args(640, &[[0.5, 0.0, 1.0, 0.25]], None);
         let vf = &args[args.iter().position(|a| a == "-vf").expect("-vf") + 1];
         assert!(
             vf.starts_with(
@@ -802,6 +991,178 @@ mod tests {
         assert_eq!(last_jpeg(&one), Some(&one[..]));
         assert_eq!(last_jpeg(&both[..both.len() - 1]), None, "truncated");
         assert_eq!(last_jpeg(b""), None);
+    }
+
+    #[test]
+    fn raw_picture_sizes_come_from_the_header() {
+        let len = |h: &str| y4m_picture_len(h.as_bytes());
+        // FFmpeg's header for a full-range 2560×1440 camera.
+        assert_eq!(
+            len("YUV4MPEG2 W2560 H1440 F15:1 Ip A1:1 C420jpeg XYSCSS=420JPEG XCOLORRANGE=FULL"),
+            Some(2560 * 1440 * 3 / 2)
+        );
+        // Odd sizes: the colour planes are rounded up.
+        assert_eq!(len("YUV4MPEG2 W3 H3 C420mpeg2"), Some(9 + 2 * 4));
+        assert_eq!(
+            len("YUV4MPEG2 W4 H2"),
+            Some(8 + 2 * 2),
+            "420jpeg by default"
+        );
+        assert_eq!(len("YUV4MPEG2 W4 H2 C422"), Some(8 + 2 * 4));
+        assert_eq!(len("YUV4MPEG2 W4 H2 C444"), Some(24));
+        assert_eq!(len("YUV4MPEG2 W4 H2 Cmono"), Some(8));
+        assert_eq!(len("YUV4MPEG2 W4 H2 C420p10"), Some(2 * (8 + 2 * 2)));
+        assert_eq!(len("YUV4MPEG2 W4 H2 C444alpha"), Some(32));
+        assert_eq!(len("YUV4MPEG2 W4 H2 Cweird"), None);
+        assert_eq!(len("YUV4MPEG2 H2 C420"), None, "no width");
+        assert_eq!(len("YUV4MPEG2 W0 H2"), None);
+        assert_eq!(len("RIFF W4 H2"), None);
+    }
+
+    /// A YUV4MPEG2 stream of 2×2 grey pictures (6 bytes each), one per value.
+    fn y4m(values: &[u8]) -> Vec<u8> {
+        let mut s = b"YUV4MPEG2 W2 H2 F10:1 Ip C420jpeg\n".to_vec();
+        for &v in values {
+            s.extend_from_slice(b"FRAME\n");
+            s.extend_from_slice(&[v; 6]);
+        }
+        s
+    }
+
+    #[tokio::test]
+    async fn the_last_raw_picture_is_kept() {
+        let stream = y4m(&[1, 2, 3]);
+        let last = last_y4m_picture(&mut &stream[..], 1 << 20)
+            .await
+            .expect("read")
+            .expect("a picture");
+        // A stream of its own with the third picture only.
+        assert_eq!(last, y4m(&[3]));
+        // Frame lines may carry parameters.
+        let mut with_params = y4m(&[1]);
+        with_params.extend_from_slice(b"FRAME Ixyz\n");
+        with_params.extend_from_slice(&[9; 6]);
+        let last = last_y4m_picture(&mut &with_params[..], 1 << 20)
+            .await
+            .expect("read");
+        assert_eq!(last, Some(y4m(&[9])));
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_raw_picture_is_ignored() {
+        let stream = y4m(&[1, 2, 3]);
+        let cut = &stream[..stream.len() - 1];
+        let last = last_y4m_picture(&mut &cut[..], 1 << 20)
+            .await
+            .expect("read");
+        assert_eq!(last, Some(y4m(&[2])));
+        // A lone frame line: no picture.
+        let header_only = &stream[..stream.len() - 3 * 12 + 6];
+        assert_eq!(
+            last_y4m_picture(&mut &header_only[..], 1 << 20)
+                .await
+                .expect("read"),
+            None
+        );
+        assert_eq!(
+            last_y4m_picture(&mut &b""[..], 1 << 20)
+                .await
+                .expect("read"),
+            None
+        );
+        // Unreadable, or too large.
+        assert!(
+            last_y4m_picture(&mut &b"garbage\n"[..], 1 << 20)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            last_y4m_picture(&mut &stream[..], 5).await,
+            Err("capture trop volumineuse".to_owned())
+        );
+    }
+
+    /// Fragmented H.264 MP4 (as the live tap makes) of 20 black pictures
+    /// then a dark grey one, in `pix_fmt`; `None` without FFmpeg or libx264.
+    fn dark_last_picture(pix_fmt: &str) -> Option<Vec<u8>> {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-filter_complex"])
+            .arg(
+                "color=c=black:s=320x240:r=10:d=2[a];color=c=0x202020:s=320x240:r=10:d=0.1[b];[a][b]concat=n=2:v=1:a=0",
+            )
+            .args(["-c:v", "libx264", "-g", "100", "-pix_fmt", pix_fmt])
+            .args([
+                "-movflags",
+                "frag_every_frame+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "-",
+            ])
+            .output()
+            .ok()?;
+        (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+    }
+
+    /// `jpeg` decoded to RGB by FFmpeg.
+    fn rgb(jpeg: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "jpeg_pipe", "-i", "-"])
+            .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg runs");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(jpeg)
+            .expect("write");
+        let out = child.wait_with_output().expect("ffmpeg ends");
+        assert!(out.status.success());
+        out.stdout
+    }
+
+    /// A real snapshot: the last decoded picture, masked, with the colours
+    /// of the camera (a full-range camera as well as a limited-range one).
+    /// Skipped without FFmpeg or libx264.
+    #[tokio::test]
+    async fn the_snapshot_is_the_last_picture_masked_with_its_colours() {
+        for pix_fmt in ["yuv420p", "yuvj420p"] {
+            let Some(input) = dark_last_picture(pix_fmt) else {
+                eprintln!("FFmpeg or libx264 missing: skipped");
+                return;
+            };
+            let jpeg = last_picture_jpeg("ffmpeg", input, 320, &[[0.0, 0.0, 0.5, 1.0]], None)
+                .await
+                .expect("snapshot");
+            assert_eq!(jpeg_size(&jpeg), Some((320, 240)));
+            let px = rgb(&jpeg);
+            assert_eq!(px.len(), 320 * 240 * 3);
+            let at = |x: usize, y: usize| px[(y * 320 + x) * 3];
+            // Right half: the last picture (0x20 = 32), not a black one, and
+            // not made darker or lighter by a wrong colour range (19 or 44).
+            let shown = at(240, 120);
+            assert!((27..=37).contains(&shown), "{pix_fmt}: {shown}");
+            // Left half: the mask (video black, 16, on a full-range picture,
+            // as before raw pictures).
+            assert!(at(80, 120) < 24, "{pix_fmt}: mask shows {}", at(80, 120));
+        }
+        // The zoom crops the same picture.
+        let Some(input) = dark_last_picture("yuv420p") else {
+            return;
+        };
+        let jpeg = last_picture_jpeg("ffmpeg", input, 640, &[], Some([0.5, 0.5, 1.0, 1.0]))
+            .await
+            .expect("zoom");
+        assert_eq!(jpeg_size(&jpeg), Some((160, 120)));
+        // Not a video: an error, not a picture.
+        assert!(
+            last_picture_jpeg("ffmpeg", b"not a video".to_vec(), 320, &[], None)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

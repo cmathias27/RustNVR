@@ -189,6 +189,11 @@ précautions) sont sur la page de chaque
   de cmathias27 (#67) : merci !
 
 ### Améliorations
+- **Captures plus rapides** (`/snapshot`, photos MQTT, vignettes, zoom de
+  l'IA, plaques) : FFmpeg décode toujours les images depuis la dernière
+  image clé, mais n'encode plus en JPEG que la dernière, au lieu de toutes.
+  Même instant, même netteté, mêmes masques et couleurs ; moins de processeur
+  et moins d'attente, surtout sur le flux principal d'un petit ordinateur.
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
   tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
   donne le nombre de cœurs (`cores`). Issue #54 (merci à cmathias27).
