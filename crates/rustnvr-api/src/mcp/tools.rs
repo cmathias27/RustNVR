@@ -1214,7 +1214,8 @@ pub(crate) async fn run(
             let max = ctx.settings.max_image_px;
             let _slot = media::slot(state).await?;
             let jpeg =
-                crate::detection::snapshot_jpeg(state, &a.camera, a.stream.as_deref(), max).await?;
+                crate::detection::snapshot_jpeg(state, &a.camera, a.stream.as_deref(), max, false)
+                    .await?;
             let jpeg = media::fit(state, jpeg, max).await?;
             picture(
                 a.camera,

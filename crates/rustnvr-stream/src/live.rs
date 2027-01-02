@@ -10,6 +10,7 @@
 //! the cache is dropped and new viewers wait for the next key frame.
 
 use rustnvr_core::VideoFrame;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -27,7 +28,12 @@ struct GopCache {
     valid: bool,
 }
 
+/// Source of [`LiveTap::id`].
+static NEXT_TAP_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Inner {
+    /// Unique in the process, never reused.
+    id: u64,
     tx: broadcast::Sender<VideoFrame>,
     gop: Mutex<GopCache>,
 }
@@ -49,6 +55,7 @@ impl LiveTap {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {
+                id: NEXT_TAP_ID.fetch_add(1, Ordering::Relaxed),
                 tx: broadcast::channel(LIVE_CHANNEL_CAPACITY).0,
                 gop: Mutex::new(GopCache::default()),
             }),
@@ -108,6 +115,12 @@ impl LiveTap {
             Vec::new()
         };
         (backlog, self.inner.tx.subscribe())
+    }
+
+    /// Identifier of the tap, unique in the process and never reused (unlike
+    /// its address): a cache keyed on it cannot mix up two cameras.
+    pub fn id(&self) -> u64 {
+        self.inner.id
     }
 
     /// Whether both handles refer to the same tap.
@@ -185,6 +198,13 @@ mod tests {
         // A new session starting without a key frame invalidates the cache.
         tap.publish(&frame(2, 0, false, 10));
         assert!(tap.subscribe().0.is_empty());
+    }
+
+    #[test]
+    fn every_tap_has_its_own_id() {
+        let (a, b) = (LiveTap::new(), LiveTap::new());
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.id(), a.clone().id());
     }
 
     #[test]

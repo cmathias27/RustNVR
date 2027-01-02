@@ -189,6 +189,18 @@ précautions) sont sur la page de chaque
   de cmathias27 (#67) : merci !
 
 ### Améliorations
+- **Captures d'affichage instantanées** (`/snapshot` de l'interface, photos de
+  la page mobile et du réglage du mouvement, bouton « Prendre une capture » de
+  MQTT, outil `get_snapshot`) : elles montrent la dernière image clé au lieu de
+  décoder toutes les images qui la suivent. Une seule image est décodée par
+  image clé, et les demandes suivantes jusqu'à la prochaine reçoivent le même
+  JPEG aussitôt ; sur un Raspberry Pi avec des images 2560×1920, environ 1 s
+  pour la première au lieu de 5 à 10 s, qui dépassaient parfois le délai de
+  10 s. L'image a au plus
+  l'âge de l'intervalle entre images clés de la caméra (souvent 2 à 4 s) ;
+  `?exact=1` donne celle de l'instant. La détection, l'IA, le zoom, les plaques
+  et les vignettes d'événement gardent l'image de l'instant, décodée désormais
+  sur 2 cœurs (environ 20 % plus rapide sur un Raspberry Pi).
 - **CPU de la barre du haut** en pourcentage du processeur entier (100 % =
   tous les cœurs occupés), et non plus d'un seul cœur. `GET /api/v1/system`
   donne le nombre de cœurs (`cores`). Issue #54 (merci à cmathias27).

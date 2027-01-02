@@ -33,7 +33,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub use ffmpeg::{boxed_jpeg, mask_filters, photo_jpeg, snapshot_jpeg, zoom_region, zoomed_jpeg};
+pub use ffmpeg::{
+    boxed_jpeg, key_frame_jpeg, mask_filters, photo_jpeg, snapshot_jpeg, zoom_region, zoomed_jpeg,
+};
 
 /// Delay before restarting a failed decoder, doubled up to [`MAX_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(2);

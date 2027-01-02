@@ -62,7 +62,7 @@ Par caméra (appareil nommé comme la caméra) :
 | Dernier mouvement | `camera` | image prise au début du dernier événement |
 | Dernière personne | `camera` | image où une personne a été reconnue, cadres bleus dessinés (seulement avec l'IA optionnelle) |
 | Créer un événement | `button` | événement « manuel » de 30 s : vignette, analyse par l'IA optionnelle, webhooks, page Événements ; une caméra « sur mouvement » enregistre pendant ce temps (plus les secondes d'avant et d'après) ; n'allume pas le capteur « Mouvement » |
-| Prendre une capture | `button` | image de la caméra tout de suite (flux principal, 1920 px de large au plus, masques de confidentialité appliqués), publiée sur l'entité « Capture » |
+| Prendre une capture | `button` | image de la caméra tout de suite (flux principal, 1920 px de large au plus, masques de confidentialité appliqués), publiée sur l'entité « Capture » : la dernière image clé, qui a au plus l'âge de l'intervalle entre images clés de la caméra (souvent 2 à 4 s) |
 | Capture | `camera` | dernière image prise par le bouton « Prendre une capture » |
 | Position PTZ | `select` | caméras motorisées (port ONVIF réglé) : choisir une position enregistrée y envoie la caméra ; les options sont les noms des positions, lus au démarrage et après chaque ajout ou suppression depuis l'interface (une position créée dans l'appli du fabricant apparaît au prochain démarrage) |
 | Message | `select` | *(après la 2026.12.02)* caméras avec un haut-parleur que RustNVR sait utiliser (vérifié 20 s après le démarrage du client MQTT, puis à chaque ouverture du direct) : le son que « Jouer le message » enverra ; les options sont les sons de Paramètres → Sons (« Carillon », « Bip », « Alarme » et les vôtres) |

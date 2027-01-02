@@ -2658,7 +2658,9 @@ impl NvrView for MqttBridge {
             }
             .ok_or_else(|| format!("caméra {camera} inconnue ou désactivée"))?;
             let masks = camera_settings(&shared, &camera).await.mask_rects();
-            let jpeg = snapshot_jpeg(&shared.ffmpeg, &tap, CAPTURE_WIDTH, &masks).await?;
+            // Looked at, not analysed: the last key frame, at once.
+            let jpeg =
+                rustnvr_motion::key_frame_jpeg(&shared.ffmpeg, &tap, CAPTURE_WIDTH, &masks).await?;
             info!(%camera, bytes = jpeg.len(), "picture taken on command");
             Ok(jpeg.to_vec())
         })

@@ -24,6 +24,15 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SNAPSHOT_OUTPUT: usize = 64 << 20;
 
 static SNAPSHOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_SNAPSHOTS);
+/// Decoding threads of an exact snapshot ([`snapshot_jpeg`], [`zoomed_jpeg`]):
+/// it decodes every picture since the key frame, up to a hundred large ones
+/// on a Raspberry Pi (about 5 s on one core for 2560×1920), where a second
+/// core saves a fifth of the time. Continuous decoding (detection) keeps one.
+const EXACT_DECODE_THREADS: u32 = 2;
+/// JPEGs of key frames kept by [`key_frame_jpeg`] (a few hundred kB each).
+const MAX_KEY_PICTURES: usize = 32;
+
+static KEY_PICTURES: Mutex<Vec<KeyPicture>> = Mutex::new(Vec::new());
 
 /// Size of the analysed picture: `max_width` wide at most, same aspect
 /// ratio, even dimensions (required by most pixel formats).
@@ -46,25 +55,34 @@ pub fn analysis_size(params: &VideoParams, max_width: u32) -> (u32, u32) {
 /// damaged until the next key frame (« Could not find ref with POC 0 »),
 /// which the motion detection took for motion and graphics cards refused.
 fn base_args() -> Vec<String> {
-    ["-hide_banner", "-nostats", "-loglevel", "error"]
-        .iter()
-        .chain(&[
-            "-probesize",
-            "32",
-            "-analyzeduration",
-            "0",
-            "-threads",
-            "1",
-            "-f",
-            "mp4",
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:v:0",
-            "-an",
-        ])
-        .map(|s| (*s).to_owned())
-        .collect()
+    input_args(1)
+}
+
+/// [`base_args`] decoding with `threads` threads.
+fn input_args(threads: u32) -> Vec<String> {
+    let threads = threads.to_string();
+    [
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
+        "-probesize",
+        "32",
+        "-analyzeduration",
+        "0",
+        "-threads",
+        &threads,
+        "-f",
+        "mp4",
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:v:0",
+        "-an",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect()
 }
 
 /// Arguments decoding to `w`×`h` grey pictures, `fps` per second, on stdout.
@@ -109,7 +127,14 @@ pub fn mask_filters(masks: &[[f32; 4]]) -> String {
 }
 
 fn snapshot_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
-    picture_args(base_args(), max_width, masks, None)
+    picture_args(input_args(EXACT_DECODE_THREADS), max_width, masks, None)
+}
+
+/// Arguments writing the one picture of the input (a key frame) as a JPEG.
+fn key_frame_args(max_width: u32, masks: &[[f32; 4]]) -> Vec<String> {
+    let mut input = base_args();
+    input.extend(["-frames:v".to_owned(), "1".to_owned()]);
+    picture_args(input, max_width, masks, None)
 }
 
 /// Smallest side of a zoomed picture, in pixels of the stream: about what
@@ -165,7 +190,12 @@ pub async fn zoomed_jpeg(
     let Some(region) = zoom_region(area, width, height) else {
         return Ok(None);
     };
-    let args = picture_args(base_args(), max_width, masks, Some(region));
+    let args = picture_args(
+        input_args(EXACT_DECODE_THREADS),
+        max_width,
+        masks,
+        Some(region),
+    );
     Ok(Some((jpeg_from(ffmpeg, &args, input).await?, region)))
 }
 
@@ -401,11 +431,21 @@ fn tap_input(source: &LiveTap) -> Result<(Vec<u8>, u32, u32), String> {
 /// The first key frame kept by `source`, as an fMP4 input for FFmpeg (one
 /// picture: enough to measure, much less to decode than [`snapshot_jpeg`]).
 pub(crate) fn key_frame_input(source: &LiveTap) -> Result<Vec<u8>, String> {
+    Ok(frame_input(last_key_frame(source)?))
+}
+
+/// The last key frame of `source` (the first frame it keeps).
+fn last_key_frame(source: &LiveTap) -> Result<VideoFrame, String> {
     let (frames, rx) = source.subscribe();
     drop(rx);
-    let Some(first) = frames.into_iter().next() else {
-        return Err("aucune image récente (caméra hors ligne ?)".to_owned());
-    };
+    frames
+        .into_iter()
+        .next()
+        .ok_or_else(|| "aucune image récente (caméra hors ligne ?)".to_owned())
+}
+
+/// One frame as an fMP4 input for FFmpeg.
+fn frame_input(first: VideoFrame) -> Vec<u8> {
     let mut input = fmp4::init_segment(&first.params);
     let mut muxer = LiveMuxer::tolerant(&first);
     if let Push::Fragment(b) = muxer.push(first) {
@@ -414,7 +454,89 @@ pub(crate) fn key_frame_input(source: &LiveTap) -> Result<Vec<u8>, String> {
     if let Some(b) = muxer.finish() {
         input.extend_from_slice(&b);
     }
-    Ok(input)
+    input
+}
+
+/// The last key frame of a live stream as a JPEG, at most `max_width` wide,
+/// the privacy `masks` blacked out: for pictures that are looked at (the
+/// `/snapshot` of the interface, the pictures asked over MQTT).
+///
+/// Much faster than [`snapshot_jpeg`], which decodes every picture since the
+/// key frame (up to 10 s on a Raspberry Pi with large pictures): one picture
+/// is decoded, once per key frame; the next requests until the following
+/// key frame get the same JPEG at once. The picture is as old as the key
+/// frame: up to the camera's key frame interval (often 2 to 4 s). The
+/// detection, the AI, the zoom and the plates keep [`snapshot_jpeg`]: they
+/// need the current picture.
+pub async fn key_frame_jpeg(
+    ffmpeg: &str,
+    source: &LiveTap,
+    max_width: u32,
+    masks: &[[f32; 4]],
+) -> Result<Bytes, String> {
+    let key = last_key_frame(source)?;
+    let id = KeyPictureId::new(source, &key, max_width, masks);
+    if let Some(jpeg) = cached_key_picture(&id) {
+        return Ok(jpeg);
+    }
+    let jpeg = jpeg_from(ffmpeg, &key_frame_args(max_width, masks), frame_input(key)).await?;
+    keep_key_picture(id, jpeg.clone());
+    Ok(jpeg)
+}
+
+/// What a key frame JPEG was made from.
+#[derive(Clone, PartialEq, Debug)]
+struct KeyPictureId {
+    tap: u64,
+    session: u64,
+    seq: u64,
+    max_width: u32,
+    /// The masks, bit for bit.
+    masks: Vec<[u32; 4]>,
+}
+
+impl KeyPictureId {
+    fn new(source: &LiveTap, key: &VideoFrame, max_width: u32, masks: &[[f32; 4]]) -> Self {
+        Self {
+            tap: source.id(),
+            session: key.session,
+            seq: key.seq,
+            max_width,
+            masks: masks.iter().map(|m| m.map(f32::to_bits)).collect(),
+        }
+    }
+
+    /// Same stream, size and masks (another key frame possibly).
+    fn same_request(&self, other: &Self) -> bool {
+        self.tap == other.tap && self.max_width == other.max_width && self.masks == other.masks
+    }
+}
+
+struct KeyPicture {
+    id: KeyPictureId,
+    jpeg: Bytes,
+}
+
+fn key_pictures() -> std::sync::MutexGuard<'static, Vec<KeyPicture>> {
+    KEY_PICTURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn cached_key_picture(id: &KeyPictureId) -> Option<Bytes> {
+    key_pictures()
+        .iter()
+        .find(|p| p.id == *id)
+        .map(|p| p.jpeg.clone())
+}
+
+/// Keeps `jpeg` in place of the one of an older key frame of the same
+/// request; the oldest go beyond [`MAX_KEY_PICTURES`].
+fn keep_key_picture(id: KeyPictureId, jpeg: Bytes) {
+    let mut kept = key_pictures();
+    kept.retain(|p| !p.id.same_request(&id));
+    if kept.len() >= MAX_KEY_PICTURES {
+        kept.remove(0);
+    }
+    kept.push(KeyPicture { id, jpeg });
 }
 
 /// The first picture of `input` (fMP4) as raw `rgb24`, `width` × `height`.
@@ -791,6 +913,75 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn threads(args: &[String]) -> &str {
+        &args[args.iter().position(|a| a == "-threads").expect("-threads") + 1]
+    }
+
+    #[test]
+    fn exact_snapshots_decode_on_two_cores_key_frames_on_one() {
+        assert_eq!(threads(&snapshot_args(1920, &[])), "2");
+        let key = key_frame_args(640, &[[0.0, 0.0, 0.5, 0.5]]);
+        assert_eq!(threads(&key), "1");
+        assert!(key.windows(2).any(|w| w == ["-frames:v", "1"]));
+        let vf = &key[key.iter().position(|a| a == "-vf").expect("-vf") + 1];
+        assert!(vf.contains("t=fill,scale='min(640,iw)'"), "{vf}");
+        assert!(vf.ends_with("format=yuvj420p"), "{vf}");
+        assert_eq!(threads(&grey_args(5, 320, 180)), "1");
+    }
+
+    /// The tests filling [`KEY_PICTURES`] one at a time (it is bounded).
+    static KEY_PICTURE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Without FFmpeg (a missing program): a kept JPEG is served, anything
+    /// that needs a new one fails.
+    #[tokio::test]
+    async fn a_key_frame_is_encoded_once() {
+        let _one = KEY_PICTURE_TESTS.lock().await;
+        let none = "/nonexistent/ffmpeg";
+        let tap = LiveTap::new();
+        assert!(key_frame_jpeg(none, &tap, 640, &[]).await.is_err());
+        tap.publish(&frame(0, true));
+        let masks = [[0.1, 0.1, 0.2, 0.2]];
+        let id = KeyPictureId::new(&tap, &frame(0, true), 640, &masks);
+        keep_key_picture(id, Bytes::from_static(b"kept"));
+
+        tap.publish(&frame(1, false));
+        let got = key_frame_jpeg(none, &tap, 640, &masks).await;
+        assert_eq!(got.as_deref(), Ok(&b"kept"[..]));
+        // Another size, other masks, another tap: not the same picture.
+        assert!(key_frame_jpeg(none, &tap, 1920, &masks).await.is_err());
+        assert!(key_frame_jpeg(none, &tap, 640, &[]).await.is_err());
+        let other = LiveTap::new();
+        other.publish(&frame(0, true));
+        assert!(key_frame_jpeg(none, &other, 640, &masks).await.is_err());
+        // The next key frame needs a new picture.
+        tap.publish(&frame(2, true));
+        assert!(key_frame_jpeg(none, &tap, 640, &masks).await.is_err());
+    }
+
+    #[test]
+    fn a_newer_key_frame_replaces_the_older_one() {
+        let _one = KEY_PICTURE_TESTS.blocking_lock();
+        let (a, b) = (LiveTap::new(), LiveTap::new());
+        let id = |tap: &LiveTap, seq| KeyPictureId::new(tap, &frame(seq, true), 640, &[]);
+        keep_key_picture(id(&a, 0), Bytes::from_static(b"a0"));
+        keep_key_picture(id(&b, 0), Bytes::from_static(b"b0"));
+        keep_key_picture(id(&a, 80), Bytes::from_static(b"a80"));
+        assert_eq!(cached_key_picture(&id(&a, 0)), None);
+        assert_eq!(
+            cached_key_picture(&id(&a, 80)).as_deref(),
+            Some(&b"a80"[..])
+        );
+        assert_eq!(cached_key_picture(&id(&b, 0)).as_deref(), Some(&b"b0"[..]));
+        // Bounded: the oldest go first.
+        for seq in 0..MAX_KEY_PICTURES as u64 + 5 {
+            let t = LiveTap::new();
+            keep_key_picture(id(&t, seq), Bytes::from_static(b"x"));
+        }
+        assert!(key_pictures().len() <= MAX_KEY_PICTURES);
+        assert_eq!(cached_key_picture(&id(&b, 0)), None);
     }
 
     #[test]

@@ -279,25 +279,35 @@ pub(crate) async fn thumbnail_jpeg(
 #[derive(Deserialize)]
 pub(crate) struct SnapshotQuery {
     stream: Option<String>,
+    /// `1`: the picture of this instant rather than the last key frame.
+    exact: Option<String>,
 }
 
-/// `GET /cameras/{id}/snapshot?stream=main|sub`: current picture as a JPEG.
+/// `GET /cameras/{id}/snapshot?stream=main|sub[&exact=1]`: picture of the
+/// camera as a JPEG. By default the last key frame (fast, up to the camera's
+/// key frame interval old); `exact=1` decodes up to this instant (slow with
+/// large pictures on a small computer).
 pub(crate) async fn snapshot(
     State(state): State<Arc<ApiState>>,
     Path(id): Path<String>,
     Query(q): Query<SnapshotQuery>,
 ) -> Result<Response, ApiError> {
-    let picture = snapshot_jpeg(&state, &id, q.stream.as_deref(), SNAPSHOT_MAX_WIDTH).await?;
+    let exact = q.exact.as_deref().is_some_and(|v| v == "1" || v == "true");
+    let picture =
+        snapshot_jpeg(&state, &id, q.stream.as_deref(), SNAPSHOT_MAX_WIDTH, exact).await?;
     Ok(jpeg(picture, "no-store"))
 }
 
-/// The current picture of camera `id` (stream `main` or `sub`), at most
-/// `max_width` wide. The caller checks the account sees the camera.
+/// A picture of camera `id` (stream `main` or `sub`), at most `max_width`
+/// wide: the current one if `exact`, else the last key frame (see
+/// [`rustnvr_motion::key_frame_jpeg`]). The caller checks the account sees
+/// the camera.
 pub(crate) async fn snapshot_jpeg(
     state: &ApiState,
     id: &str,
     stream: Option<&str>,
     max_width: u32,
+    exact: bool,
 ) -> Result<Vec<u8>, ApiError> {
     if !state.ffmpeg_ok() {
         return Err(ApiError::unavailable(
@@ -313,13 +323,12 @@ pub(crate) async fn snapshot_jpeg(
         Some(other) => return Err(ApiError::bad_request(format!("unknown stream {other:?}"))),
     }
     .ok_or_else(|| ApiError::not_found(format!("camera {id:?} is not connected")))?;
-    let picture = rustnvr_motion::snapshot_jpeg(
-        &state.live_settings().ffmpeg,
-        &tap,
-        max_width,
-        &c.privacy_masks,
-    )
-    .await
+    let ffmpeg = &state.live_settings().ffmpeg;
+    let picture = if exact {
+        rustnvr_motion::snapshot_jpeg(ffmpeg, &tap, max_width, &c.privacy_masks).await
+    } else {
+        rustnvr_motion::key_frame_jpeg(ffmpeg, &tap, max_width, &c.privacy_masks).await
+    }
     .map_err(ApiError::unavailable)?;
     Ok(picture.to_vec())
 }
